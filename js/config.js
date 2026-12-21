@@ -6,12 +6,12 @@ export const APP_ID = 'edgeledger-v1';
 
 // Replace these values with your Firebase Web App config from Firebase Console
 export const FIREBASE_CONFIG = {
-  apiKey: 'YOUR_API_KEY',
-  authDomain: 'YOUR_PROJECT_ID.firebaseapp.com',
-  projectId: 'YOUR_PROJECT_ID',
-  storageBucket: 'YOUR_PROJECT_ID.appspot.com',
-  messagingSenderId: 'YOUR_SENDER_ID',
-  appId: 'YOUR_APP_ID'
+  apiKey: 'AIzaSyAJ6Bh68UM8GytTvH7Y6c7BTdfOUTuImKU',
+  authDomain: 'edgeledger-app.firebaseapp.com',
+  projectId: 'edgeledger-app',
+  storageBucket: 'edgeledger-app.firebasestorage.app',
+  messagingSenderId: '308757869160',
+  appId: '1:308757869160:web:c9593bb8660d8064c781dd'
 };
 
 export const isFirebaseConfigured = Boolean(
