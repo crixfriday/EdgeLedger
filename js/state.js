@@ -116,11 +116,20 @@ export const state = {
     currency: 'USD'
   },
   trades: [],
+  strategies: [],
   filters: {
     search: '',
     market: 'ALL',
     side: 'ALL',
-    status: 'ALL'
+    status: 'ALL',
+    strategyId: 'ALL',
+    tag: 'ALL'
+  },
+  strategyView: {
+    mode: 'cards',
+    search: '',
+    status: 'ALL',
+    sort: 'pnl'
   }
 };
 
@@ -154,8 +163,28 @@ export function getActiveTrades() {
   return state.user ? state.trades : PREVIEW_TRADES;
 }
 
+export function getStrategyById(id) {
+  if (!id) return null;
+  return state.strategies.find((s) => s.id === id) || null;
+}
+
+export function getAllTags() {
+  const tagSet = new Set();
+  for (const s of state.strategies) {
+    for (const tag of s.tags || []) {
+      if (tag) tagSet.add(tag);
+    }
+  }
+  for (const t of state.trades) {
+    for (const tag of t.tags || []) {
+      if (tag) tagSet.add(tag);
+    }
+  }
+  return Array.from(tagSet).sort((a, b) => a.localeCompare(b));
+}
+
 export function getFilteredTrades() {
-  const { search, market, side, status } = state.filters;
+  const { search, market, side, status, strategyId, tag } = state.filters;
   const term = search.trim().toLowerCase();
 
   return state.trades.filter((t) => {
@@ -163,8 +192,21 @@ export function getFilteredTrades() {
     if (market !== 'ALL' && t.market !== market) return false;
     if (side !== 'ALL' && t.side !== side) return false;
     if (status !== 'ALL' && m.status !== status) return false;
+
+    if (strategyId === 'NONE' && t.strategyId) return false;
+    if (strategyId !== 'ALL' && strategyId !== 'NONE' && t.strategyId !== strategyId) {
+      return false;
+    }
+
+    if (tag !== 'ALL' && !(Array.isArray(t.tags) && t.tags.includes(tag))) {
+      return false;
+    }
+
     if (term) {
-      const hay = `${t.symbol || ''} ${t.market || ''} ${t.notes || ''}`.toLowerCase();
+      const strat = getStrategyById(t.strategyId);
+      const stratName = strat?.name || t.strategyName || '';
+      const tagText = Array.isArray(t.tags) ? t.tags.join(' ') : '';
+      const hay = `${t.symbol || ''} ${t.market || ''} ${stratName} ${tagText} ${t.notes || ''}`.toLowerCase();
       if (!hay.includes(term)) return false;
     }
     return true;
