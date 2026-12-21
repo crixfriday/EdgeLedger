@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EdgeLedger — Trading Journal</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    rel="stylesheet"
+  />
+
+  <link rel="stylesheet" href="css/variables.css" />
+  <link rel="stylesheet" href="css/layout.css" />
+  <link rel="stylesheet" href="css/components.css" />
+</head>
+<body>
+  <div id="mobile-backdrop" class="mobile-backdrop"></div>
+
+  <div class="app-shell">
+    <!-- Sidebar -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand">
+          <div class="brand-mark">EL</div>
+          <div class="brand-text">
+            <span class="brand-name">EdgeLedger</span>
+            <span class="brand-sub">Phase 2</span>
+          </div>
+        </div>
+        <button id="sidebar-toggle" class="icon-btn desktop-only" title="Toggle sidebar">
+          &#9776;
+        </button>
+      </div>
+
+      <nav class="sidebar-nav">
+        <div class="nav-group">
+          <span class="nav-label">Core</span>
+          <button class="nav-item active" data-route="dashboard">
+            <span class="nav-icon">&#9638;</span>
+            <span class="nav-text">Dashboard</span>
+          </button>
+          <button class="nav-item" data-route="journal">
+            <span class="nav-icon">&#9783;</span>
+            <span class="nav-text">Trade Journal</span>
+          </button>
+        </div>
+
+        <div class="nav-group">
+          <span class="nav-label">Roadmap</span>
+          <button class="nav-item" data-route="strategies">
+            <span class="nav-icon">&#9670;</span>
+            <span class="nav-text">Strategies</span>
+            <span class="nav-tag">P3</span>
+          </button>
+          <button class="nav-item" data-route="analytics">
+            <span class="nav-icon">&#9650;</span>
+            <span class="nav-text">Analytics</span>
+            <span class="nav-tag">P4</span>
+          </button>
+          <button class="nav-item" data-route="psychology">
+            <span class="nav-icon">&#9673;</span>
+            <span class="nav-text">Psychology</span>
+            <span class="nav-tag">P5</span>
+          </button>
+        </div>
+
+        <div class="nav-group">
+          <span class="nav-label">System</span>
+          <button class="nav-item" data-route="accounts">
+            <span class="nav-icon">&#9707;</span>
+            <span class="nav-text">Architecture</span>
+          </button>
+          <button class="nav-item" data-route="settings">
+            <span class="nav-icon">&#9881;</span>
+            <span class="nav-text">Settings</span>
+          </button>
+        </div>
+      </nav>
+
+      <div id="sidebar-user" class="sidebar-footer"></div>
+    </aside>
+
+    <!-- Main Content -->
+    <div class="main-wrap">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="mobile-menu-btn" class="icon-btn mobile-only" title="Open menu">
+            &#9776;
+          </button>
+          <h1 id="page-title" class="page-title">Dashboard</h1>
+          <span id="mode-badge" class="badge badge-muted">Preview Mode</span>
+        </div>
+
+        <div class="topbar-right">
+          <button id="topbar-new-trade" class="btn btn-primary">+ Log Trade</button>
+          <button id="topbar-auth-btn" class="btn btn-ghost">Sign In</button>
+        </div>
+      </header>
+
+      <main id="app-view" class="main-content"></main>
+    </div>
+  </div>
+
+  <!-- Overlays -->
+  <div id="modal-root"></div>
+  <div id="lightbox-root"></div>
+  <div id="toast-root" class="toast-root"></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
