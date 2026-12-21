@@ -257,3 +257,75 @@ export function escapeHtml(str = '') {
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
 }
+
+export function calculateStrategyStats(strategy, trades) {
+  const linked = trades.filter((t) => t.strategyId === strategy.id);
+  let realizedCount = 0;
+  let openCount = 0;
+  let wins = 0;
+  let losses = 0;
+  let netPnl = 0;
+  let grossWins = 0;
+  let grossLosses = 0;
+  let rSum = 0;
+  let rCount = 0;
+  let bestTrade = null;
+  let worstTrade = null;
+  let compSum = 0;
+  let compCount = 0;
+
+  for (const t of linked) {
+    const m = calculateTradeMetrics(t);
+
+    if (typeof t.compliancePct === 'number' && Number.isFinite(t.compliancePct)) {
+      compSum += t.compliancePct;
+      compCount += 1;
+    }
+
+    if (m.status === 'OPEN') {
+      openCount += 1;
+      continue;
+    }
+
+    realizedCount += 1;
+    netPnl += m.netPnl;
+
+    if (bestTrade === null || m.netPnl > bestTrade) bestTrade = m.netPnl;
+    if (worstTrade === null || m.netPnl < worstTrade) worstTrade = m.netPnl;
+
+    if (m.netPnl > 0) {
+      wins += 1;
+      grossWins += m.netPnl;
+    } else if (m.netPnl < 0) {
+      losses += 1;
+      grossLosses += Math.abs(m.netPnl);
+    }
+
+    if (m.realizedR !== null) {
+      rSum += m.realizedR;
+      rCount += 1;
+    }
+  }
+
+  const winRate = realizedCount > 0 ? (wins / realizedCount) * 100 : 0;
+  const profitFactor =
+    grossLosses > 0 ? grossWins / grossLosses : grossWins > 0 ? Infinity : 0;
+  const avgR = rCount > 0 ? rSum / rCount : null;
+  const avgCompliance = compCount > 0 ? compSum / compCount : null;
+
+  return {
+    tradeCount: linked.length,
+    realizedCount,
+    openCount,
+    wins,
+    losses,
+    winRate,
+    netPnl,
+    profitFactor,
+    avgR,
+    bestTrade,
+    worstTrade,
+    avgCompliance,
+    linkedTrades: linked
+  };
+}
