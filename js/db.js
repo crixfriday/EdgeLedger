@@ -28,7 +28,15 @@ function tradeDoc(uid, tradeId) {
   return doc(db, 'artifacts', APP_ID, 'users', uid, 'trades', tradeId);
 }
 
-export function subscribeUserData(uid, { onProfile, onTrades, onError }) {
+function strategiesCol(uid) {
+  return collection(db, 'artifacts', APP_ID, 'users', uid, 'strategies');
+}
+
+function strategyDoc(uid, strategyId) {
+  return doc(db, 'artifacts', APP_ID, 'users', uid, 'strategies', strategyId);
+}
+
+export function subscribeUserData(uid, { onProfile, onTrades, onStrategies, onError }) {
   if (!isFirebaseConfigured || !db || !uid) {
     return () => {};
   }
@@ -53,9 +61,27 @@ export function subscribeUserData(uid, { onProfile, onTrades, onError }) {
         ...d.data()
       }));
 
-      // Sort newest first in memory (avoids composite index issues)
       items.sort((a, b) => new Date(b.openedAt || 0) - new Date(a.openedAt || 0));
       onTrades(items);
+    },
+    (err) => onError?.(err)
+  );
+
+  const unsubStrategies = onSnapshot(
+    strategiesCol(uid),
+    (snap) => {
+      const items = snap.docs.map((d) => ({
+        id: d.id,
+        ...d.data()
+      }));
+
+      items.sort((a, b) => {
+        const ta = a.updatedAt?.toMillis?.() || a.createdAt?.toMillis?.() || 0;
+        const tb = b.updatedAt?.toMillis?.() || b.createdAt?.toMillis?.() || 0;
+        if (tb !== ta) return tb - ta;
+        return (a.name || '').localeCompare(b.name || '');
+      });
+      onStrategies?.(items);
     },
     (err) => onError?.(err)
   );
@@ -63,6 +89,7 @@ export function subscribeUserData(uid, { onProfile, onTrades, onError }) {
   return () => {
     unsubProfile();
     unsubTrades();
+    unsubStrategies();
   };
 }
 
@@ -100,4 +127,27 @@ export async function updateTrade(uid, tradeId, tradeData) {
 export async function deleteTrade(uid, tradeId) {
   assertDb();
   await deleteDoc(tradeDoc(uid, tradeId));
+}
+
+export async function createStrategy(uid, strategyData) {
+  assertDb();
+  const ref = await addDoc(strategiesCol(uid), {
+    ...strategyData,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  });
+  return ref.id;
+}
+
+export async function updateStrategy(uid, strategyId, strategyData) {
+  assertDb();
+  await updateDoc(strategyDoc(uid, strategyId), {
+    ...strategyData,
+    updatedAt: serverTimestamp()
+  });
+}
+
+export async function deleteStrategy(uid, strategyId) {
+  assertDb();
+  await deleteDoc(strategyDoc(uid, strategyId));
 }
