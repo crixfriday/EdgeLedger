@@ -1,0 +1,987 @@
+import {
+  calculateTradeMetrics,
+  formatCurrency,
+  formatNumber,
+  formatDateTime,
+  formatShortDate,
+  escapeHtml
+} from './math.js';
+import { state, getFilteredTrades, showToast } from './state.js';
+import { createTrade, updateTrade, deleteTrade } from './db.js';
+
+const MARKETS = ['Futures', 'Crypto', 'Forex', 'Stocks', 'Options', 'Other'];
+const MAX_SCREENSHOTS = 4;
+
+export function closeModal() {
+  const root = document.getElementById('modal-root');
+  if (root) root.innerHTML = '';
+}
+
+function openLightbox(src) {
+  const root = document.getElementById('lightbox-root');
+  if (!root) return;
+
+  root.innerHTML = `
+    <div class="lightbox-overlay" id="lightbox-overlay">
+      <button class="lightbox-close" id="lightbox-close" title="Close">&times;</button>
+      <img class="lightbox-img" src="${escapeHtml(src)}" alt="Trade chart screenshot" />
+    </div>
+  `;
+
+  const close = () => {
+    root.innerHTML = '';
+  };
+
+  root.querySelector('#lightbox-close')?.addEventListener('click', close);
+  root.querySelector('#lightbox-overlay')?.addEventListener('click', (e) => {
+    if (e.target.id === 'lightbox-overlay') close();
+  });
+}
+
+function compressImageFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read image file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image file.'));
+      img.onload = () => {
+        const maxDim = 1280;
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          const ratio = Math.min(maxDim / width, maxDim / height);
+          width = Math.round(width * ratio);
+          height = Math.round(height * ratio);
+        }
+
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', 0.72));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function nowLocalInput() {
+  const d = new Date();
+  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  return d.toISOString().slice(0, 16);
+}
+
+function renderJournalResults(container) {
+  const kpiHost = container.querySelector('#journal-kpis');
+  const listHost = container.querySelector('#journal-results');
+  if (!kpiHost || !listHost) return;
+
+  const filtered = getFilteredTrades().map((t) => ({
+    ...t,
+    metrics: calculateTradeMetrics(t)
+  }));
+
+  const currency = state.profile.currency || 'USD';
+  let netPnl = 0;
+  let wins = 0;
+  let realized = 0;
+  let activeCount = 0;
+
+  for (const t of filtered) {
+    const m = t.metrics;
+    if (m.status === 'OPEN') {
+      activeCount += 1;
+    } else {
+      if (m.status === 'PARTIAL') activeCount += 1;
+      realized += 1;
+      netPnl += m.netPnl;
+      if (m.netPnl > 0) wins += 1;
+    }
+  }
+
+  const winRate = realized > 0 ? (wins / realized) * 100 : 0;
+  const pnlCls = netPnl > 0 ? 'text-profit' : netPnl < 0 ? 'text-loss' : '';
+
+  kpiHost.innerHTML = `
+    <div class="kpi-card">
+      <span class="kpi-label">Filtered Trades</span>
+      <span class="kpi-value mono">${filtered.length}</span>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-label">Net P&amp;L</span>
+      <span class="kpi-value mono ${pnlCls}">${escapeHtml(formatCurrency(netPnl, currency, true))}</span>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-label">Win Rate</span>
+      <span class="kpi-value mono">${formatNumber(winRate, 1)}%</span>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-label">Open / Partial</span>
+      <span class="kpi-value mono">${activeCount}</span>
+    </div>
+  `;
+
+  if (!filtered.length) {
+    listHost.innerHTML = `
+      <div class="card">
+        <div class="empty-state">
+          <div class="empty-title">No trades match your filters</div>
+          <div class="empty-desc">Try clearing filters or log a new trade.</div>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  listHost.innerHTML = `
+    <div class="card desktop-table">
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Symbol</th>
+              <th>Market</th>
+              <th>Side</th>
+              <th>Status</th>
+              <th class="num">Size</th>
+              <th class="num">Avg Entry</th>
+              <th class="num">Avg Exit</th>
+              <th class="num">R-Mult</th>
+              <th class="num">Net P&amp;L</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${filtered
+              .map((t) => {
+                const m = t.metrics;
+                const sideCls = t.side === 'SHORT' ? 'badge-short' : 'badge-long';
+                const statusCls =
+                  m.status === 'OPEN'
+                    ? 'badge-open'
+                    : m.status === 'PARTIAL'
+                    ? 'badge-partial'
+                    : 'badge-closed';
+                const netCls = m.netPnl > 0 ? 'text-profit' : m.netPnl < 0 ? 'text-loss' : '';
+                const rText =
+                  m.realizedR !== null
+                    ? `${m.realizedR >= 0 ? '+' : ''}${formatNumber(m.realizedR, 2)}R`
+                    : '—';
+
+                return `
+                  <tr class="clickable" data-trade-id="${escapeHtml(t.id)}">
+                    <td class="mono text-secondary">${escapeHtml(formatShortDate(t.openedAt))}</td>
+                    <td><strong>${escapeHtml(t.symbol)}</strong></td>
+                    <td class="text-secondary">${escapeHtml(t.market)}</td>
+                    <td><span class="badge ${sideCls}">${escapeHtml(t.side)}</span></td>
+                    <td><span class="badge ${statusCls}">${escapeHtml(m.status)}</span></td>
+                    <td class="num">${formatNumber(m.totalEntryQty, 4)}</td>
+                    <td class="num">${formatNumber(m.avgEntry, 4)}</td>
+                    <td class="num">${m.totalExitQty > 0 ? formatNumber(m.avgExit, 4) : '—'}</td>
+                    <td class="num ${netCls}">${rText}</td>
+                    <td class="num ${netCls}">
+                      ${m.status === 'OPEN' ? '—' : escapeHtml(formatCurrency(m.netPnl, currency, true))}
+                    </td>
+                  </tr>
+                `;
+              })
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="mobile-cards">
+      ${filtered
+        .map((t) => {
+          const m = t.metrics;
+          const sideCls = t.side === 'SHORT' ? 'badge-short' : 'badge-long';
+          const statusCls =
+            m.status === 'OPEN'
+              ? 'badge-open'
+              : m.status === 'PARTIAL'
+              ? 'badge-partial'
+              : 'badge-closed';
+          const netCls = m.netPnl > 0 ? 'text-profit' : m.netPnl < 0 ? 'text-loss' : '';
+
+          return `
+            <div class="trade-card" data-trade-id="${escapeHtml(t.id)}">
+              <div class="trade-card-top">
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <strong>${escapeHtml(t.symbol)}</strong>
+                  <span class="badge ${sideCls}">${escapeHtml(t.side)}</span>
+                  <span class="badge ${statusCls}">${escapeHtml(m.status)}</span>
+                </div>
+                <span class="mono ${netCls}" style="font-weight:600;">
+                  ${m.status === 'OPEN' ? 'Open' : escapeHtml(formatCurrency(m.netPnl, currency, true))}
+                </span>
+              </div>
+              <div class="trade-card-bottom text-secondary" style="font-size:12px;">
+                <span>${escapeHtml(t.market)} &middot; ${escapeHtml(formatShortDate(t.openedAt))}</span>
+                <span class="mono">Entry ${formatNumber(m.avgEntry, 4)}</span>
+              </div>
+            </div>
+          `;
+        })
+        .join('')}
+    </div>
+  `;
+
+  listHost.querySelectorAll('[data-trade-id]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const found = state.trades.find((t) => t.id === el.dataset.tradeId);
+      if (found) openTradeDetailModal(found);
+    });
+  });
+}
+
+export function renderJournal(container, { onOpenAuth }) {
+  if (!state.user) {
+    container.innerHTML = `
+      <div class="card">
+        <div class="empty-state">
+          <span class="badge badge-muted">Private Cloud Storage</span>
+          <div class="empty-title">Sign in to access your Trade Journal</div>
+          <div class="empty-desc">
+            Your trades, partial exits, notes, and screenshots are saved securely under your own account.
+          </div>
+          <button id="journal-auth-btn" class="btn btn-primary" style="margin-top:6px;">Sign In / Guest Session</button>
+        </div>
+      </div>
+    `;
+    container.querySelector('#journal-auth-btn')?.addEventListener('click', onOpenAuth);
+    return;
+  }
+
+  const f = state.filters;
+
+  container.innerHTML = `
+    <section id="journal-kpis" class="kpi-grid"></section>
+
+    <section class="card">
+      <div class="card-body">
+        <div class="filter-bar">
+          <input
+            id="journal-search"
+            class="input"
+            type="search"
+            placeholder="Search symbol, market, or notes..."
+            value="${escapeHtml(f.search)}"
+          />
+
+          <select id="filter-market" class="select" style="width:auto;">
+            <option value="ALL">All Markets</option>
+            ${MARKETS.map((m) => `<option value="${m}" ${f.market === m ? 'selected' : ''}>${m}</option>`).join('')}
+          </select>
+
+          <select id="filter-side" class="select" style="width:auto;">
+            <option value="ALL">All Sides</option>
+            <option value="LONG" ${f.side === 'LONG' ? 'selected' : ''}>Long</option>
+            <option value="SHORT" ${f.side === 'SHORT' ? 'selected' : ''}>Short</option>
+          </select>
+
+          <select id="filter-status" class="select" style="width:auto;">
+            <option value="ALL">All Status</option>
+            <option value="OPEN" ${f.status === 'OPEN' ? 'selected' : ''}>Open</option>
+            <option value="PARTIAL" ${f.status === 'PARTIAL' ? 'selected' : ''}>Partial</option>
+            <option value="CLOSED" ${f.status === 'CLOSED' ? 'selected' : ''}>Closed</option>
+          </select>
+
+          <button id="journal-add-btn" class="btn btn-primary">+ Log Trade</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="journal-results"></section>
+  `;
+
+  renderJournalResults(container);
+
+  container.querySelector('#journal-search')?.addEventListener('input', (e) => {
+    state.filters.search = e.target.value;
+    renderJournalResults(container);
+  });
+
+  container.querySelector('#filter-market')?.addEventListener('change', (e) => {
+    state.filters.market = e.target.value;
+    renderJournalResults(container);
+  });
+
+  container.querySelector('#filter-side')?.addEventListener('change', (e) => {
+    state.filters.side = e.target.value;
+    renderJournalResults(container);
+  });
+
+  container.querySelector('#filter-status')?.addEventListener('change', (e) => {
+    state.filters.status = e.target.value;
+    renderJournalResults(container);
+  });
+
+  container.querySelector('#journal-add-btn')?.addEventListener('click', () => {
+    openTradeModal(null);
+  });
+}
+
+export function openTradeModal(existingTrade = null) {
+  const root = document.getElementById('modal-root');
+  if (!root) return;
+
+  const isEdit = Boolean(existingTrade);
+  const currency = state.profile.currency || 'USD';
+
+  const draft = {
+    symbol: existingTrade?.symbol || '',
+    market: existingTrade?.market || 'Futures',
+    side: existingTrade?.side || 'LONG',
+    leverage: existingTrade?.leverage ?? 1,
+    openedAt: existingTrade?.openedAt || nowLocalInput(),
+    stopLoss: existingTrade?.stopLoss ?? '',
+    takeProfit: existingTrade?.takeProfit ?? '',
+    fees: existingTrade?.fees ?? 0,
+    entries: existingTrade?.entries?.length
+      ? existingTrade.entries.map((e) => ({ ...e }))
+      : [{ price: '', qty: '', fee: 0 }],
+    exits: existingTrade?.exits?.length
+      ? existingTrade.exits.map((x) => ({ ...x }))
+      : [],
+    notes: existingTrade?.notes || '',
+    screenshots: Array.isArray(existingTrade?.screenshots)
+      ? [...existingTrade.screenshots]
+      : []
+  };
+
+  root.innerHTML = `
+    <div class="modal-overlay" id="trade-modal-overlay">
+      <div class="modal modal-lg">
+        <div class="modal-header">
+          <div class="modal-title">${isEdit ? 'Edit Trade' : 'Log New Trade'}</div>
+          <button class="icon-btn" id="trade-modal-close">&times;</button>
+        </div>
+
+        <form id="trade-form" class="modal-body">
+          <div class="form-grid-3">
+            <div class="form-group">
+              <label class="form-label">Symbol *</label>
+              <input id="tf-symbol" class="input" required placeholder="NQ1!, BTCUSDT, AAPL" value="${escapeHtml(draft.symbol)}" />
+            </div>
+
+            <div class="form-group">
+              <label class="form-label">Market</label>
+              <select id="tf-market" class="select">
+                ${MARKETS.map((m) => `<option value="${m}" ${draft.market === m ? 'selected' : ''}>${m}</option>`).join('')}
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label">Side</label>
+              <select id="tf-side" class="select">
+                <option value="LONG" ${draft.side === 'LONG' ? 'selected' : ''}>Long</option>
+                <option value="SHORT" ${draft.side === 'SHORT' ? 'selected' : ''}>Short</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="form-grid-3">
+            <div class="form-group">
+              <label class="form-label">Date &amp; Time</label>
+              <input id="tf-opened" class="input" type="datetime-local" value="${escapeHtml(draft.openedAt)}" />
+            </div>
+
+            <div class="form-group">
+              <label class="form-label">Leverage (x)</label>
+              <input id="tf-leverage" class="input mono" type="number" step="any" min="1" value="${escapeHtml(draft.leverage)}" />
+            </div>
+
+            <div class="form-group">
+              <label class="form-label">Extra Fees</label>
+              <input id="tf-fees" class="input mono" type="number" step="any" min="0" value="${escapeHtml(draft.fees)}" />
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label class="form-label">Stop Loss</label>
+              <input id="tf-sl" class="input mono" type="number" step="any" placeholder="Optional" value="${escapeHtml(draft.stopLoss)}" />
+            </div>
+
+            <div class="form-group">
+              <label class="form-label">Take Profit</label>
+              <input id="tf-tp" class="input mono" type="number" step="any" placeholder="Optional" value="${escapeHtml(draft.takeProfit)}" />
+            </div>
+          </div>
+
+          <div class="leg-section">
+            <div class="leg-header">
+              <span class="form-label">Entries (Scale-In Supported) *</span>
+              <button type="button" id="add-entry-btn" class="btn btn-secondary btn-sm">+ Add Entry</button>
+            </div>
+            <div id="entries-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+          </div>
+
+          <div class="leg-section">
+            <div class="leg-header">
+              <span class="form-label">Exits (Partial / Full Exits)</span>
+              <button type="button" id="add-exit-btn" class="btn btn-secondary btn-sm">+ Add Exit</button>
+            </div>
+            <div id="exits-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+          </div>
+
+          <div class="calc-panel">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+              <span style="font-size:12px;font-weight:600;color:var(--text-secondary);">Live Trade Math</span>
+              <span id="calc-status-badge" class="badge badge-open">OPEN</span>
+            </div>
+            <div id="calc-warning" class="text-loss" style="font-size:12px;margin-bottom:8px;display:none;">
+              Exit quantity cannot exceed total entry quantity.
+            </div>
+            <div id="calc-grid" class="calc-grid"></div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">Notes</label>
+            <textarea id="tf-notes" class="textarea" placeholder="Setup context, execution review, management notes...">${escapeHtml(draft.notes)}</textarea>
+          </div>
+
+          <div class="leg-section">
+            <div class="leg-header">
+              <span class="form-label">Screenshots (Max ${MAX_SCREENSHOTS})</span>
+              <label class="btn btn-secondary btn-sm" style="cursor:pointer;">
+                Upload Image
+                <input id="tf-file" type="file" accept="image/*" style="display:none;" />
+              </label>
+            </div>
+            <div style="display:flex;gap:8px;">
+              <input id="tf-img-url" class="input" type="url" placeholder="Or paste chart image URL (https://...)" />
+              <button type="button" id="add-url-btn" class="btn btn-secondary btn-sm">Add</button>
+            </div>
+            <div id="tf-thumbs" class="thumb-grid"></div>
+          </div>
+
+          <div class="modal-footer" style="padding:12px 0 0;border-top:1px solid var(--border-subtle);">
+            <button type="button" id="trade-cancel-btn" class="btn btn-ghost">Cancel</button>
+            <button type="submit" id="trade-save-btn" class="btn btn-primary">
+              ${isEdit ? 'Save Changes' : 'Save Trade'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+
+  const form = root.querySelector('#trade-form');
+  const entriesHost = root.querySelector('#entries-list');
+  const exitsHost = root.querySelector('#exits-list');
+  const thumbsHost = root.querySelector('#tf-thumbs');
+
+  function readPayloadFromForm() {
+    return {
+      symbol: root.querySelector('#tf-symbol').value.trim().toUpperCase(),
+      market: root.querySelector('#tf-market').value,
+      side: root.querySelector('#tf-side').value,
+      leverage: Math.max(1, Number(root.querySelector('#tf-leverage').value) || 1),
+      openedAt: root.querySelector('#tf-opened').value || nowLocalInput(),
+      stopLoss: root.querySelector('#tf-sl').value ? Number(root.querySelector('#tf-sl').value) : null,
+      takeProfit: root.querySelector('#tf-tp').value ? Number(root.querySelector('#tf-tp').value) : null,
+      fees: Math.max(0, Number(root.querySelector('#tf-fees').value) || 0),
+      entries: draft.entries
+        .map((e) => ({
+          price: Number(e.price) || 0,
+          qty: Number(e.qty) || 0,
+          fee: Number(e.fee) || 0
+        }))
+        .filter((e) => e.price > 0 && e.qty > 0),
+      exits: draft.exits
+        .map((x) => ({
+          price: Number(x.price) || 0,
+          qty: Number(x.qty) || 0,
+          fee: Number(x.fee) || 0
+        }))
+        .filter((x) => x.price > 0 && x.qty > 0),
+      notes: root.querySelector('#tf-notes').value.trim(),
+      screenshots: draft.screenshots
+    };
+  }
+
+  function updateCalculator() {
+    const payload = readPayloadFromForm();
+    const m = calculateTradeMetrics(payload);
+    const badge = root.querySelector('#calc-status-badge');
+    const warn = root.querySelector('#calc-warning');
+    const grid = root.querySelector('#calc-grid');
+
+    badge.textContent = m.status;
+    badge.className = `badge ${
+      m.status === 'OPEN' ? 'badge-open' : m.status === 'PARTIAL' ? 'badge-partial' : 'badge-closed'
+    }`;
+
+    warn.style.display = m.overExited ? 'block' : 'none';
+
+    const pnlCls = m.netPnl > 0 ? 'text-profit' : m.netPnl < 0 ? 'text-loss' : '';
+
+    grid.innerHTML = `
+      <div class="calc-item">
+        <span class="calc-label">Avg Entry</span>
+        <span class="calc-val mono">${m.avgEntry ? formatNumber(m.avgEntry, 4) : '—'}</span>
+      </div>
+      <div class="calc-item">
+        <span class="calc-label">Avg Exit</span>
+        <span class="calc-val mono">${m.avgExit ? formatNumber(m.avgExit, 4) : '—'}</span>
+      </div>
+      <div class="calc-item">
+        <span class="calc-label">Net P&amp;L</span>
+        <span class="calc-val mono ${pnlCls}">
+          ${m.status === 'OPEN' ? '—' : escapeHtml(formatCurrency(m.netPnl, currency, true))}
+        </span>
+      </div>
+      <div class="calc-item">
+        <span class="calc-label">ROI %</span>
+        <span class="calc-val mono ${pnlCls}">
+          ${m.status === 'OPEN' ? '—' : `${m.roiPct >= 0 ? '+' : ''}${formatNumber(m.roiPct, 2)}%`}
+        </span>
+      </div>
+      <div class="calc-item">
+        <span class="calc-label">Est. Margin</span>
+        <span class="calc-val mono">${escapeHtml(formatCurrency(m.marginUsed, currency))}</span>
+      </div>
+      <div class="calc-item">
+        <span class="calc-label">Total Fees</span>
+        <span class="calc-val mono">${escapeHtml(formatCurrency(m.totalFees, currency))}</span>
+      </div>
+      <div class="calc-item">
+        <span class="calc-label">Planned R:R</span>
+        <span class="calc-val mono">${m.plannedRR ? `1 : ${formatNumber(m.plannedRR, 2)}` : '—'}</span>
+      </div>
+      <div class="calc-item">
+        <span class="calc-label">Realized R</span>
+        <span class="calc-val mono ${pnlCls}">
+          ${m.realizedR !== null ? `${m.realizedR >= 0 ? '+' : ''}${formatNumber(m.realizedR, 2)}R` : '—'}
+        </span>
+      </div>
+    `;
+  }
+
+  function renderLegs(type) {
+    const list = type === 'entries' ? draft.entries : draft.exits;
+    const host = type === 'entries' ? entriesHost : exitsHost;
+
+    if (!list.length) {
+      host.innerHTML = `<div class="text-muted" style="font-size:12px;">No ${type} added yet.</div>`;
+      return;
+    }
+
+    host.innerHTML = list
+      .map(
+        (leg, idx) => `
+      <div class="leg-row">
+        <input class="input mono" type="number" step="any" placeholder="Price" data-leg="${type}" data-idx="${idx}" data-field="price" value="${escapeHtml(leg.price)}" />
+        <input class="input mono" type="number" step="any" placeholder="Qty" data-leg="${type}" data-idx="${idx}" data-field="qty" value="${escapeHtml(leg.qty)}" />
+        <input class="input mono" type="number" step="any" placeholder="Fee" data-leg="${type}" data-idx="${idx}" data-field="fee" value="${escapeHtml(leg.fee)}" />
+        <button type="button" class="icon-btn" data-remove-leg="${type}" data-idx="${idx}" title="Remove">&times;</button>
+      </div>
+    `
+      )
+      .join('');
+
+    host.querySelectorAll('input[data-leg]').forEach((input) => {
+      input.addEventListener('input', () => {
+        const i = Number(input.dataset.idx);
+        list[i][input.dataset.field] = input.value;
+        updateCalculator();
+      });
+    });
+
+    host.querySelectorAll('button[data-remove-leg]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const i = Number(btn.dataset.idx);
+        if (type === 'entries' && list.length === 1) {
+          showToast('At least one entry is required.', 'info');
+          return;
+        }
+        list.splice(i, 1);
+        renderLegs(type);
+        updateCalculator();
+      });
+    });
+  }
+
+  function renderThumbs() {
+    if (!draft.screenshots.length) {
+      thumbsHost.innerHTML = '';
+      return;
+    }
+
+    thumbsHost.innerHTML = draft.screenshots
+      .map(
+        (src, idx) => `
+      <div class="thumb-item">
+        <img src="${escapeHtml(src)}" alt="Screenshot ${idx + 1}" data-zoom-idx="${idx}" />
+        <button type="button" class="thumb-remove" data-del-img="${idx}" title="Remove">&times;</button>
+      </div>
+    `
+      )
+      .join('');
+
+    thumbsHost.querySelectorAll('[data-zoom-idx]').forEach((img) => {
+      img.addEventListener('click', () => {
+        openLightbox(draft.screenshots[Number(img.dataset.zoomIdx)]);
+      });
+    });
+
+    thumbsHost.querySelectorAll('[data-del-img]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        draft.screenshots.splice(Number(btn.dataset.delImg), 1);
+        renderThumbs();
+      });
+    });
+  }
+
+  renderLegs('entries');
+  renderLegs('exits');
+  renderThumbs();
+  updateCalculator();
+
+  root.querySelector('#add-entry-btn').addEventListener('click', () => {
+    draft.entries.push({ price: '', qty: '', fee: 0 });
+    renderLegs('entries');
+    updateCalculator();
+  });
+
+  root.querySelector('#add-exit-btn').addEventListener('click', () => {
+    draft.exits.push({ price: '', qty: '', fee: 0 });
+    renderLegs('exits');
+    updateCalculator();
+  });
+
+  root.querySelector('#tf-file').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (draft.screenshots.length >= MAX_SCREENSHOTS) {
+      showToast(`Maximum ${MAX_SCREENSHOTS} screenshots per trade.`, 'error');
+      return;
+    }
+    try {
+      const dataUrl = await compressImageFile(file);
+      draft.screenshots.push(dataUrl);
+      renderThumbs();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  root.querySelector('#add-url-btn').addEventListener('click', () => {
+    const input = root.querySelector('#tf-img-url');
+    const url = input.value.trim();
+    if (!url) return;
+    if (!/^https?:\/\//i.test(url)) {
+      showToast('URL must start with http:// or https://', 'error');
+      return;
+    }
+    if (draft.screenshots.length >= MAX_SCREENSHOTS) {
+      showToast(`Maximum ${MAX_SCREENSHOTS} screenshots per trade.`, 'error');
+      return;
+    }
+    draft.screenshots.push(url);
+    input.value = '';
+    renderThumbs();
+  });
+
+  ['#tf-side', '#tf-leverage', '#tf-fees', '#tf-sl', '#tf-tp'].forEach((sel) => {
+    root.querySelector(sel)?.addEventListener('input', updateCalculator);
+    root.querySelector(sel)?.addEventListener('change', updateCalculator);
+  });
+
+  root.querySelector('#trade-modal-close').addEventListener('click', closeModal);
+  root.querySelector('#trade-cancel-btn').addEventListener('click', closeModal);
+  root.querySelector('#trade-modal-overlay').addEventListener('click', (e) => {
+    if (e.target.id === 'trade-modal-overlay') closeModal();
+  });
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!state.user) {
+      showToast('Sign in first to save trades.', 'error');
+      return;
+    }
+
+    const payload = readPayloadFromForm();
+    if (!payload.symbol) {
+      showToast('Symbol is required.', 'error');
+      return;
+    }
+    if (!payload.entries.length) {
+      showToast('Add at least one valid entry (price & quantity > 0).', 'error');
+      return;
+    }
+
+    const metrics = calculateTradeMetrics(payload);
+    if (metrics.overExited) {
+      showToast('Exit quantity cannot be larger than entry quantity.', 'error');
+      return;
+    }
+
+    const saveBtn = root.querySelector('#trade-save-btn');
+    saveBtn.disabled = true;
+    saveBtn.textContent = 'Saving...';
+
+    try {
+      if (isEdit) {
+        await updateTrade(state.user.uid, existingTrade.id, payload);
+        showToast('Trade updated', 'success');
+      } else {
+        await createTrade(state.user.uid, payload);
+        showToast('Trade logged', 'success');
+      }
+      closeModal();
+    } catch (err) {
+      showToast(err.message || 'Failed to save trade', 'error');
+      saveBtn.disabled = false;
+      saveBtn.textContent = isEdit ? 'Save Changes' : 'Save Trade';
+    }
+  });
+}
+
+function openDeleteConfirmModal(trade) {
+  const root = document.getElementById('modal-root');
+  if (!root) return;
+
+  root.innerHTML = `
+    <div class="modal-overlay" id="del-overlay">
+      <div class="modal modal-sm">
+        <div class="modal-header">
+          <div class="modal-title">Delete Trade</div>
+          <button class="icon-btn" id="del-close">&times;</button>
+        </div>
+        <div class="modal-body">
+          <p class="text-secondary">
+            Delete <strong>${escapeHtml(trade.symbol)}</strong> (${escapeHtml(trade.side)})? This cannot be undone.
+          </p>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-ghost" id="del-cancel">Cancel</button>
+          <button class="btn btn-danger" id="del-confirm">Delete</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  root.querySelector('#del-close').addEventListener('click', closeModal);
+  root.querySelector('#del-cancel').addEventListener('click', closeModal);
+  root.querySelector('#del-overlay').addEventListener('click', (e) => {
+    if (e.target.id === 'del-overlay') closeModal();
+  });
+
+  root.querySelector('#del-confirm').addEventListener('click', async () => {
+    try {
+      await deleteTrade(state.user.uid, trade.id);
+      showToast('Trade deleted', 'success');
+      closeModal();
+    } catch (err) {
+      showToast(err.message || 'Delete failed', 'error');
+    }
+  });
+}
+
+export function openTradeDetailModal(trade) {
+  const root = document.getElementById('modal-root');
+  if (!root || !trade) return;
+
+  const m = calculateTradeMetrics(trade);
+  const currency = state.profile.currency || 'USD';
+  const isPreview = String(trade.id || '').startsWith('preview-') || !state.user;
+  const sideCls = trade.side === 'SHORT' ? 'badge-short' : 'badge-long';
+  const statusCls =
+    m.status === 'OPEN' ? 'badge-open' : m.status === 'PARTIAL' ? 'badge-partial' : 'badge-closed';
+  const pnlCls = m.netPnl > 0 ? 'text-profit' : m.netPnl < 0 ? 'text-loss' : '';
+
+  root.innerHTML = `
+    <div class="modal-overlay" id="detail-overlay">
+      <div class="modal modal-lg">
+        <div class="modal-header">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="modal-title">${escapeHtml(trade.symbol)}</span>
+            <span class="badge ${sideCls}">${escapeHtml(trade.side)}</span>
+            <span class="badge ${statusCls}">${escapeHtml(m.status)}</span>
+            <span class="badge badge-muted">${escapeHtml(trade.market)}</span>
+          </div>
+          <button class="icon-btn" id="detail-close">&times;</button>
+        </div>
+
+        <div class="modal-body">
+          <div class="text-muted mono" style="font-size:12px;">
+            Opened: ${escapeHtml(formatDateTime(trade.openedAt))} &middot; Leverage: ${formatNumber(trade.leverage || 1, 1)}x
+          </div>
+
+          <div class="calc-panel">
+            <div class="calc-grid">
+              <div class="calc-item">
+                <span class="calc-label">Net P&amp;L</span>
+                <span class="calc-val mono ${pnlCls}">
+                  ${m.status === 'OPEN' ? '—' : escapeHtml(formatCurrency(m.netPnl, currency, true))}
+                </span>
+              </div>
+              <div class="calc-item">
+                <span class="calc-label">Gross P&amp;L</span>
+                <span class="calc-val mono">
+                  ${m.status === 'OPEN' ? '—' : escapeHtml(formatCurrency(m.grossPnl, currency, true))}
+                </span>
+              </div>
+              <div class="calc-item">
+                <span class="calc-label">Total Fees</span>
+                <span class="calc-val mono">${escapeHtml(formatCurrency(m.totalFees, currency))}</span>
+              </div>
+              <div class="calc-item">
+                <span class="calc-label">Realized R</span>
+                <span class="calc-val mono ${pnlCls}">
+                  ${m.realizedR !== null ? `${m.realizedR >= 0 ? '+' : ''}${formatNumber(m.realizedR, 2)}R` : '—'}
+                </span>
+              </div>
+              <div class="calc-item">
+                <span class="calc-label">Avg Entry</span>
+                <span class="calc-val mono">${formatNumber(m.avgEntry, 4)}</span>
+              </div>
+              <div class="calc-item">
+                <span class="calc-label">Avg Exit</span>
+                <span class="calc-val mono">${m.totalExitQty > 0 ? formatNumber(m.avgExit, 4) : '—'}</span>
+              </div>
+              <div class="calc-item">
+                <span class="calc-label">Stop Loss</span>
+                <span class="calc-val mono">${trade.stopLoss ? formatNumber(trade.stopLoss, 4) : '—'}</span>
+              </div>
+              <div class="calc-item">
+                <span class="calc-label">Take Profit</span>
+                <span class="calc-val mono">${trade.takeProfit ? formatNumber(trade.takeProfit, 4) : '—'}</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header"><span class="card-title">Entries (${trade.entries?.length || 0})</span></div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr><th>#</th><th class="num">Price</th><th class="num">Qty</th><th class="num">Fee</th></tr>
+                  </thead>
+                  <tbody>
+                    ${(trade.entries || [])
+                      .map(
+                        (e, i) => `
+                      <tr>
+                        <td class="text-muted">${i + 1}</td>
+                        <td class="num">${formatNumber(e.price, 4)}</td>
+                        <td class="num">${formatNumber(e.qty, 4)}</td>
+                        <td class="num">${formatNumber(e.fee || 0, 2)}</td>
+                      </tr>
+                    `
+                      )
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header"><span class="card-title">Exits (${trade.exits?.length || 0})</span></div>
+              ${
+                trade.exits?.length
+                  ? `
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr><th>#</th><th class="num">Price</th><th class="num">Qty</th><th class="num">Fee</th></tr>
+                    </thead>
+                    <tbody>
+                      ${trade.exits
+                        .map(
+                          (x, i) => `
+                        <tr>
+                          <td class="text-muted">${i + 1}</td>
+                          <td class="num">${formatNumber(x.price, 4)}</td>
+                          <td class="num">${formatNumber(x.qty, 4)}</td>
+                          <td class="num">${formatNumber(x.fee || 0, 2)}</td>
+                        </tr>
+                      `
+                        )
+                        .join('')}
+                    </tbody>
+                  </table>
+                </div>
+              `
+                  : `<div class="card-body text-muted" style="font-size:13px;">Position still open (no exits recorded).</div>`
+              }
+            </div>
+          </div>
+
+          ${
+            trade.notes
+              ? `
+            <div class="form-group">
+              <span class="form-label">Notes</span>
+              <div class="card">
+                <div class="card-body" style="white-space:pre-wrap;font-size:13px;">${escapeHtml(trade.notes)}</div>
+              </div>
+            </div>
+          `
+              : ''
+          }
+
+          ${
+            trade.screenshots?.length
+              ? `
+            <div class="form-group">
+              <span class="form-label">Screenshots</span>
+              <div class="thumb-grid">
+                ${trade.screenshots
+                  .map(
+                    (src, idx) => `
+                  <div class="thumb-item">
+                    <img src="${escapeHtml(src)}" alt="Screenshot ${idx + 1}" data-detail-img="${idx}" />
+                  </div>
+                `
+                  )
+                  .join('')}
+              </div>
+            </div>
+          `
+              : ''
+          }
+        </div>
+
+        <div class="modal-footer">
+          ${
+            !isPreview
+              ? `
+            <button class="btn btn-danger" id="detail-delete-btn" style="margin-right:auto;">Delete</button>
+            <button class="btn btn-secondary" id="detail-edit-btn">Edit Trade</button>
+          `
+              : `<span class="text-muted" style="margin-right:auto;font-size:12px;">Sample trade (read-only)</span>`
+          }
+          <button class="btn btn-ghost" id="detail-ok-btn">Close</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  root.querySelector('#detail-close').addEventListener('click', closeModal);
+  root.querySelector('#detail-ok-btn').addEventListener('click', closeModal);
+  root.querySelector('#detail-overlay').addEventListener('click', (e) => {
+    if (e.target.id === 'detail-overlay') closeModal();
+  });
+
+  root.querySelectorAll('[data-detail-img]').forEach((img) => {
+    img.addEventListener('click', () => {
+      openLightbox(trade.screenshots[Number(img.dataset.detailImg)]);
+    });
+  });
+
+  root.querySelector('#detail-edit-btn')?.addEventListener('click', () => {
+    openTradeModal(trade);
+  });
+
+  root.querySelector('#detail-delete-btn')?.addEventListener('click', () => {
+    openDeleteConfirmModal(trade);
+  });
+}
