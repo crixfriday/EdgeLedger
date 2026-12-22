@@ -22,6 +22,7 @@ import {
   openTradeDetailModal,
   closeModal
 } from './ui-journal.js';
+import { renderStrategies } from './ui-strategies.js';
 
 const ROUTE_TITLES = {
   dashboard: 'Dashboard',
@@ -237,6 +238,12 @@ function renderActiveView() {
     });
   } else if (state.route === 'journal') {
     renderJournal(view, { onOpenAuth: openAuthModal });
+  } else if (state.route === 'strategies') {
+    renderStrategies(view, {
+      onOpenAuth: openAuthModal,
+      onLogTradeWithStrategy: (strategyId) => openTradeModal(null, strategyId),
+      onInspectTrade: (trade) => openTradeDetailModal(trade)
+    });
   } else if (state.route === 'accounts') {
     renderArchitecture(view);
   } else if (state.route === 'settings') {
@@ -313,7 +320,8 @@ function bootstrap() {
         user: null,
         authReady: true,
         profile: { displayName: '', currency: 'USD' },
-        trades: []
+        trades: [],
+        strategies: []
       });
       return;
     }
@@ -323,6 +331,7 @@ function bootstrap() {
     unsubUserData = subscribeUserData(user.uid, {
       onProfile: (profile) => setState({ profile }),
       onTrades: (trades) => setState({ trades }),
+      onStrategies: (strategies) => setState({ strategies }),
       onError: (err) => showToast(err.message || 'Database sync error', 'error')
     });
   });
