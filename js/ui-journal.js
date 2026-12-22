@@ -6,7 +6,13 @@ import {
   formatShortDate,
   escapeHtml
 } from './math.js';
-import { state, getFilteredTrades, showToast } from './state.js';
+import {
+  state,
+  getFilteredTrades,
+  getStrategyById,
+  getAllTags,
+  showToast
+} from './state.js';
 import { createTrade, updateTrade, deleteTrade } from './db.js';
 
 const MARKETS = ['Futures', 'Crypto', 'Forex', 'Stocks', 'Options', 'Other'];
@@ -71,6 +77,19 @@ function nowLocalInput() {
   const d = new Date();
   d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
   return d.toISOString().slice(0, 16);
+}
+
+function renderStrategyBadge(trade) {
+  const strat = getStrategyById(trade.strategyId);
+  const name = strat?.name || trade.strategyName;
+  if (!name) return `<span class="text-muted">—</span>`;
+  const color = strat?.color || '#71717a';
+  return `
+    <span class="badge badge-muted">
+      <span class="strategy-dot" style="background:${escapeHtml(color)};width:7px;height:7px;"></span>
+      ${escapeHtml(name)}
+    </span>
+  `;
 }
 
 function renderJournalResults(container) {
@@ -143,10 +162,9 @@ function renderJournalResults(container) {
             <tr>
               <th>Date</th>
               <th>Symbol</th>
-              <th>Market</th>
+              <th>Strategy</th>
               <th>Side</th>
               <th>Status</th>
-              <th class="num">Size</th>
               <th class="num">Avg Entry</th>
               <th class="num">Avg Exit</th>
               <th class="num">R-Mult</th>
@@ -173,11 +191,13 @@ function renderJournalResults(container) {
                 return `
                   <tr class="clickable" data-trade-id="${escapeHtml(t.id)}">
                     <td class="mono text-secondary">${escapeHtml(formatShortDate(t.openedAt))}</td>
-                    <td><strong>${escapeHtml(t.symbol)}</strong></td>
-                    <td class="text-secondary">${escapeHtml(t.market)}</td>
+                    <td>
+                      <strong>${escapeHtml(t.symbol)}</strong>
+                      <div class="text-muted" style="font-size:11px;">${escapeHtml(t.market)}</div>
+                    </td>
+                    <td>${renderStrategyBadge(t)}</td>
                     <td><span class="badge ${sideCls}">${escapeHtml(t.side)}</span></td>
                     <td><span class="badge ${statusCls}">${escapeHtml(m.status)}</span></td>
-                    <td class="num">${formatNumber(m.totalEntryQty, 4)}</td>
                     <td class="num">${formatNumber(m.avgEntry, 4)}</td>
                     <td class="num">${m.totalExitQty > 0 ? formatNumber(m.avgExit, 4) : '—'}</td>
                     <td class="num ${netCls}">${rText}</td>
@@ -209,7 +229,7 @@ function renderJournalResults(container) {
           return `
             <div class="trade-card" data-trade-id="${escapeHtml(t.id)}">
               <div class="trade-card-top">
-                <div style="display:flex;align-items:center;gap:8px;">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                   <strong>${escapeHtml(t.symbol)}</strong>
                   <span class="badge ${sideCls}">${escapeHtml(t.side)}</span>
                   <span class="badge ${statusCls}">${escapeHtml(m.status)}</span>
@@ -222,6 +242,16 @@ function renderJournalResults(container) {
                 <span>${escapeHtml(t.market)} &middot; ${escapeHtml(formatShortDate(t.openedAt))}</span>
                 <span class="mono">Entry ${formatNumber(m.avgEntry, 4)}</span>
               </div>
+              ${
+                t.strategyId || t.strategyName || t.tags?.length
+                  ? `
+                <div class="tag-list">
+                  ${t.strategyId || t.strategyName ? renderStrategyBadge(t) : ''}
+                  ${(t.tags || []).slice(0, 3).map((tag) => `<span class="tag-chip">#${escapeHtml(tag)}</span>`).join('')}
+                </div>
+              `
+                  : ''
+              }
             </div>
           `;
         })
@@ -256,6 +286,7 @@ export function renderJournal(container, { onOpenAuth }) {
   }
 
   const f = state.filters;
+  const allTags = getAllTags();
 
   container.innerHTML = `
     <section id="journal-kpis" class="kpi-grid"></section>
@@ -267,9 +298,27 @@ export function renderJournal(container, { onOpenAuth }) {
             id="journal-search"
             class="input"
             type="search"
-            placeholder="Search symbol, market, or notes..."
+            placeholder="Search symbol, strategy, tag, or notes..."
             value="${escapeHtml(f.search)}"
           />
+
+          <select id="filter-strategy" class="select" style="width:auto;">
+            <option value="ALL" ${f.strategyId === 'ALL' ? 'selected' : ''}>All Strategies</option>
+            <option value="NONE" ${f.strategyId === 'NONE' ? 'selected' : ''}>No Strategy</option>
+            ${state.strategies
+              .map(
+                (s) =>
+                  `<option value="${escapeHtml(s.id)}" ${f.strategyId === s.id ? 'selected' : ''}>${escapeHtml(s.name)}</option>`
+              )
+              .join('')}
+          </select>
+
+          <select id="filter-tag" class="select" style="width:auto;">
+            <option value="ALL" ${f.tag === 'ALL' ? 'selected' : ''}>All Tags</option>
+            ${allTags
+              .map((tag) => `<option value="${escapeHtml(tag)}" ${f.tag === tag ? 'selected' : ''}>#${escapeHtml(tag)}</option>`)
+              .join('')}
+          </select>
 
           <select id="filter-market" class="select" style="width:auto;">
             <option value="ALL">All Markets</option>
@@ -304,6 +353,16 @@ export function renderJournal(container, { onOpenAuth }) {
     renderJournalResults(container);
   });
 
+  container.querySelector('#filter-strategy')?.addEventListener('change', (e) => {
+    state.filters.strategyId = e.target.value;
+    renderJournalResults(container);
+  });
+
+  container.querySelector('#filter-tag')?.addEventListener('change', (e) => {
+    state.filters.tag = e.target.value;
+    renderJournalResults(container);
+  });
+
   container.querySelector('#filter-market')?.addEventListener('change', (e) => {
     state.filters.market = e.target.value;
     renderJournalResults(container);
@@ -324,7 +383,7 @@ export function renderJournal(container, { onOpenAuth }) {
   });
 }
 
-export function openTradeModal(existingTrade = null) {
+export function openTradeModal(existingTrade = null, presetStrategyId = null) {
   const root = document.getElementById('modal-root');
   if (!root) return;
 
@@ -340,6 +399,14 @@ export function openTradeModal(existingTrade = null) {
     stopLoss: existingTrade?.stopLoss ?? '',
     takeProfit: existingTrade?.takeProfit ?? '',
     fees: existingTrade?.fees ?? 0,
+    strategyId: existingTrade?.strategyId || presetStrategyId || '',
+    checkedConditions: Array.isArray(existingTrade?.checkedConditions)
+      ? [...existingTrade.checkedConditions]
+      : [],
+    checkedChecklist: Array.isArray(existingTrade?.checkedChecklist)
+      ? [...existingTrade.checkedChecklist]
+      : [],
+    tags: Array.isArray(existingTrade?.tags) ? [...existingTrade.tags] : [],
     entries: existingTrade?.entries?.length
       ? existingTrade.entries.map((e) => ({ ...e }))
       : [{ price: '', qty: '', fee: 0 }],
@@ -412,6 +479,32 @@ export function openTradeModal(existingTrade = null) {
             </div>
           </div>
 
+          <!-- Strategy & Checklist Section -->
+          <div class="form-group">
+            <label class="form-label">Strategy (Optional)</label>
+            <select id="tf-strategy" class="select">
+              <option value="">No Strategy</option>
+              ${state.strategies
+                .map(
+                  (s) =>
+                    `<option value="${escapeHtml(s.id)}" ${draft.strategyId === s.id ? 'selected' : ''}>${escapeHtml(s.name)} (${escapeHtml(s.status || 'ACTIVE')})</option>`
+                )
+                .join('')}
+            </select>
+          </div>
+
+          <div id="tf-strategy-panel" style="display:flex;flex-direction:column;gap:10px;"></div>
+
+          <div class="form-group">
+            <label class="form-label">Tags</label>
+            <div style="display:flex;gap:8px;">
+              <input id="tf-tag-input" class="input" type="text" placeholder="Add tag (e.g. a-plus, ny-open, news)" />
+              <button type="button" id="tf-add-tag" class="btn btn-secondary btn-sm">Add</button>
+            </div>
+            <div id="tf-tags-list" class="tag-list" style="margin-top:4px;"></div>
+            <div id="tf-quick-tags" class="tag-list"></div>
+          </div>
+
           <div class="leg-section">
             <div class="leg-header">
               <span class="form-label">Entries (Scale-In Supported) *</span>
@@ -474,8 +567,193 @@ export function openTradeModal(existingTrade = null) {
   const entriesHost = root.querySelector('#entries-list');
   const exitsHost = root.querySelector('#exits-list');
   const thumbsHost = root.querySelector('#tf-thumbs');
+  const stratPanel = root.querySelector('#tf-strategy-panel');
+
+  function getComplianceStats(strat) {
+    if (!strat) return { checked: 0, total: 0, pct: null };
+    const conds = strat.entryConditions || [];
+    const checks = strat.checklist || [];
+    const total = conds.length + checks.length;
+    if (!total) return { checked: 0, total: 0, pct: null };
+
+    const c1 = conds.filter((c) => draft.checkedConditions.includes(c)).length;
+    const c2 = checks.filter((c) => draft.checkedChecklist.includes(c)).length;
+    const checked = c1 + c2;
+    return { checked, total, pct: Math.round((checked / total) * 100) };
+  }
+
+  function renderTags() {
+    const host = root.querySelector('#tf-tags-list');
+    const quickHost = root.querySelector('#tf-quick-tags');
+    const strat = getStrategyById(draft.strategyId);
+
+    host.innerHTML = draft.tags
+      .map(
+        (tag, idx) => `
+      <span class="tag-chip">
+        #${escapeHtml(tag)}
+        <button type="button" class="tag-chip-remove" data-del-ttag="${idx}">&times;</button>
+      </span>
+    `
+      )
+      .join('');
+
+    host.querySelectorAll('[data-del-ttag]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        draft.tags.splice(Number(btn.dataset.delTtag), 1);
+        renderTags();
+      });
+    });
+
+    const quickTags = (strat?.tags || []).filter((t) => !draft.tags.includes(t));
+    quickHost.innerHTML = quickTags.length
+      ? `<span class="text-muted" style="font-size:11px;align-self:center;">Quick add:</span>` +
+        quickTags
+          .map(
+            (t) => `<button type="button" class="tag-chip tag-chip-btn" data-quick-tag="${escapeHtml(t)}">+ #${escapeHtml(t)}</button>`
+          )
+          .join('')
+      : '';
+
+    quickHost.querySelectorAll('[data-quick-tag]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const val = btn.dataset.quickTag;
+        if (!draft.tags.includes(val)) {
+          draft.tags.push(val);
+          renderTags();
+        }
+      });
+    });
+  }
+
+  function renderStrategyPanel() {
+    const strat = getStrategyById(draft.strategyId);
+    if (!strat) {
+      stratPanel.innerHTML = '';
+      renderTags();
+      return;
+    }
+
+    const comp = getComplianceStats(strat);
+    const conds = strat.entryConditions || [];
+    const checks = strat.checklist || [];
+    const rules = strat.rules || [];
+
+    stratPanel.innerHTML = `
+      <div class="calc-panel" style="display:flex;flex-direction:column;gap:12px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <div style="display:flex;align-items:center;gap:7px;">
+            <span class="strategy-dot" style="background:${escapeHtml(strat.color || '#3b82f6')};"></span>
+            <strong style="font-size:13px;">${escapeHtml(strat.name)} Checklist</strong>
+          </div>
+          ${
+            comp.total > 0
+              ? `<span id="tf-comp-badge" class="badge ${comp.pct >= 80 ? 'badge-active' : comp.pct >= 50 ? 'badge-testing' : 'badge-short'}">
+                  ${comp.checked}/${comp.total} &middot; ${comp.pct}%
+                </span>`
+              : `<span class="text-muted" style="font-size:12px;">No checklist items</span>`
+          }
+        </div>
+
+        ${
+          conds.length
+            ? `
+          <div>
+            <div class="form-label" style="margin-bottom:6px;">Entry Conditions</div>
+            <div class="check-list">
+              ${conds
+                .map(
+                  (c, idx) => `
+                <label class="check-item">
+                  <input type="checkbox" data-cond-idx="${idx}" ${draft.checkedConditions.includes(c) ? 'checked' : ''} />
+                  <span>${escapeHtml(c)}</span>
+                </label>
+              `
+                )
+                .join('')}
+            </div>
+          </div>
+        `
+            : ''
+        }
+
+        ${
+          checks.length
+            ? `
+          <div>
+            <div class="form-label" style="margin-bottom:6px;">Pre-Trade Checklist</div>
+            <div class="check-list">
+              ${checks
+                .map(
+                  (c, idx) => `
+                <label class="check-item">
+                  <input type="checkbox" data-chk-idx="${idx}" ${draft.checkedChecklist.includes(c) ? 'checked' : ''} />
+                  <span>${escapeHtml(c)}</span>
+                </label>
+              `
+                )
+                .join('')}
+            </div>
+          </div>
+        `
+            : ''
+        }
+
+        ${
+          rules.length
+            ? `
+          <details class="collapsible-box">
+            <summary>View Trading Rules (${rules.length})</summary>
+            <div class="collapsible-body">
+              ${rules
+                .map(
+                  (r) => `
+                <div>
+                  <span class="badge badge-muted" style="margin-right:6px;">${escapeHtml(r.category)}</span>
+                  ${escapeHtml(r.text)}
+                </div>
+              `
+                )
+                .join('')}
+            </div>
+          </details>
+        `
+            : ''
+        }
+      </div>
+    `;
+
+    stratPanel.querySelectorAll('[data-cond-idx]').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        const text = conds[Number(cb.dataset.condIdx)];
+        if (cb.checked) {
+          if (!draft.checkedConditions.includes(text)) draft.checkedConditions.push(text);
+        } else {
+          draft.checkedConditions = draft.checkedConditions.filter((x) => x !== text);
+        }
+        renderStrategyPanel();
+      });
+    });
+
+    stratPanel.querySelectorAll('[data-chk-idx]').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        const text = checks[Number(cb.dataset.chkIdx)];
+        if (cb.checked) {
+          if (!draft.checkedChecklist.includes(text)) draft.checkedChecklist.push(text);
+        } else {
+          draft.checkedChecklist = draft.checkedChecklist.filter((x) => x !== text);
+        }
+        renderStrategyPanel();
+      });
+    });
+
+    renderTags();
+  }
 
   function readPayloadFromForm() {
+    const strat = getStrategyById(draft.strategyId);
+    const comp = getComplianceStats(strat);
+
     return {
       symbol: root.querySelector('#tf-symbol').value.trim().toUpperCase(),
       market: root.querySelector('#tf-market').value,
@@ -485,6 +763,16 @@ export function openTradeModal(existingTrade = null) {
       stopLoss: root.querySelector('#tf-sl').value ? Number(root.querySelector('#tf-sl').value) : null,
       takeProfit: root.querySelector('#tf-tp').value ? Number(root.querySelector('#tf-tp').value) : null,
       fees: Math.max(0, Number(root.querySelector('#tf-fees').value) || 0),
+      strategyId: strat ? strat.id : null,
+      strategyName: strat ? strat.name : null,
+      checkedConditions: strat
+        ? (strat.entryConditions || []).filter((c) => draft.checkedConditions.includes(c))
+        : [],
+      checkedChecklist: strat
+        ? (strat.checklist || []).filter((c) => draft.checkedChecklist.includes(c))
+        : [],
+      compliancePct: comp.pct,
+      tags: draft.tags,
       entries: draft.entries
         .map((e) => ({
           price: Number(e.price) || 0,
@@ -517,7 +805,6 @@ export function openTradeModal(existingTrade = null) {
     }`;
 
     warn.style.display = m.overExited ? 'block' : 'none';
-
     const pnlCls = m.netPnl > 0 ? 'text-profit' : m.netPnl < 0 ? 'text-loss' : '';
 
     grid.innerHTML = `
@@ -637,10 +924,37 @@ export function openTradeModal(existingTrade = null) {
     });
   }
 
+  function addTradeTagFromInput() {
+    const inp = root.querySelector('#tf-tag-input');
+    const clean = inp.value.trim().replace(/^#+/, '').toLowerCase();
+    if (!clean) return;
+    if (!draft.tags.includes(clean)) {
+      draft.tags.push(clean);
+      renderTags();
+    }
+    inp.value = '';
+  }
+
+  renderStrategyPanel();
   renderLegs('entries');
   renderLegs('exits');
   renderThumbs();
   updateCalculator();
+
+  root.querySelector('#tf-strategy').addEventListener('change', (e) => {
+    draft.strategyId = e.target.value;
+    draft.checkedConditions = [];
+    draft.checkedChecklist = [];
+    renderStrategyPanel();
+  });
+
+  root.querySelector('#tf-add-tag').addEventListener('click', addTradeTagFromInput);
+  root.querySelector('#tf-tag-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      addTradeTagFromInput();
+    }
+  });
 
   root.querySelector('#add-entry-btn').addEventListener('click', () => {
     draft.entries.push({ price: '', qty: '', fee: 0 });
@@ -795,6 +1109,7 @@ export function openTradeDetailModal(trade) {
   const statusCls =
     m.status === 'OPEN' ? 'badge-open' : m.status === 'PARTIAL' ? 'badge-partial' : 'badge-closed';
   const pnlCls = m.netPnl > 0 ? 'text-profit' : m.netPnl < 0 ? 'text-loss' : '';
+  const strat = getStrategyById(trade.strategyId);
 
   root.innerHTML = `
     <div class="modal-overlay" id="detail-overlay">
@@ -805,6 +1120,7 @@ export function openTradeDetailModal(trade) {
             <span class="badge ${sideCls}">${escapeHtml(trade.side)}</span>
             <span class="badge ${statusCls}">${escapeHtml(m.status)}</span>
             <span class="badge badge-muted">${escapeHtml(trade.market)}</span>
+            ${trade.strategyId || trade.strategyName ? renderStrategyBadge(trade) : ''}
           </div>
           <button class="icon-btn" id="detail-close">&times;</button>
         </div>
@@ -813,6 +1129,16 @@ export function openTradeDetailModal(trade) {
           <div class="text-muted mono" style="font-size:12px;">
             Opened: ${escapeHtml(formatDateTime(trade.openedAt))} &middot; Leverage: ${formatNumber(trade.leverage || 1, 1)}x
           </div>
+
+          ${
+            trade.tags?.length
+              ? `
+            <div class="tag-list">
+              ${trade.tags.map((tag) => `<span class="tag-chip">#${escapeHtml(tag)}</span>`).join('')}
+            </div>
+          `
+              : ''
+          }
 
           <div class="calc-panel">
             <div class="calc-grid">
@@ -856,6 +1182,37 @@ export function openTradeDetailModal(trade) {
               </div>
             </div>
           </div>
+
+          ${
+            typeof trade.compliancePct === 'number' || trade.checkedConditions?.length || trade.checkedChecklist?.length
+              ? `
+            <div class="card">
+              <div class="card-header">
+                <span class="card-title">Strategy Compliance</span>
+                ${
+                  typeof trade.compliancePct === 'number'
+                    ? `<span class="badge ${trade.compliancePct >= 80 ? 'badge-active' : trade.compliancePct >= 50 ? 'badge-testing' : 'badge-short'}">${formatNumber(trade.compliancePct, 0)}%</span>`
+                    : ''
+                }
+              </div>
+              <div class="card-body" style="display:flex;flex-direction:column;gap:8px;font-size:13px;">
+                ${(strat?.entryConditions || trade.checkedConditions || [])
+                  .map((c) => {
+                    const ok = (trade.checkedConditions || []).includes(c);
+                    return `<div class="${ok ? 'text-profit' : 'text-muted'}">${ok ? '&#10003;' : '&#10005;'} ${escapeHtml(c)}</div>`;
+                  })
+                  .join('')}
+                ${(strat?.checklist || trade.checkedChecklist || [])
+                  .map((c) => {
+                    const ok = (trade.checkedChecklist || []).includes(c);
+                    return `<div class="${ok ? 'text-profit' : 'text-muted'}">${ok ? '&#10003;' : '&#10005;'} ${escapeHtml(c)}</div>`;
+                  })
+                  .join('')}
+              </div>
+            </div>
+          `
+              : ''
+          }
 
           <div class="grid-2">
             <div class="card">
