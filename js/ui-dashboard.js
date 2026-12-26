@@ -18,95 +18,7 @@ import {
   showToast
 } from './state.js';
 import { saveUserProfile } from './db.js';
-
-function formatCompactMoney(val, currency = 'USD', signed = false) {
-  const num = Number(val) || 0;
-  const abs = Math.abs(num);
-  const sym = currency === 'EUR' ? '€' : currency === 'GBP' ? '£' : currency === 'JPY' ? '¥' : '$';
-  let body;
-
-  if (abs >= 1000000) body = `${(abs / 1000000).toFixed(1)}M`;
-  else if (abs >= 1000) body = `${(abs / 1000).toFixed(1)}k`;
-  else body = `${Math.round(abs)}`;
-
-  if (num < 0) return `-${sym}${body}`;
-  if (signed && num > 0) return `+${sym}${body}`;
-  return `${sym}${body}`;
-}
-
-function renderEquityChart(points, currency) {
-  if (!points || points.length < 2) {
-    return `
-      <div class="empty-state" style="padding: 52px 16px;">
-        <div class="empty-desc">Close a trade to see your equity curve here.</div>
-      </div>
-    `;
-  }
-
-  const width = 640;
-  const height = 210;
-  const padY = 14;
-
-  const values = points.map((p) => p.value);
-  const minVal = Math.min(...values, 0);
-  const maxVal = Math.max(...values, 0);
-  const range = maxVal - minVal || 1;
-  const midVal = (maxVal + minVal) / 2;
-
-  const coords = points.map((p, i) => {
-    const x = (i / (points.length - 1)) * width;
-    const y = height - padY - ((p.value - minVal) / range) * (height - padY * 2);
-    return { x, y, ...p };
-  });
-
-  const linePath = coords
-    .map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
-    .join(' ');
-
-  const zeroY = height - padY - ((0 - minVal) / range) * (height - padY * 2);
-  const areaPath = `${linePath} L ${width} ${zeroY.toFixed(1)} L 0 ${zeroY.toFixed(1)} Z`;
-
-  const last = coords[coords.length - 1];
-  const strokeColor = last.value >= 0 ? '#10b981' : '#ef4444';
-  const fillId = last.value >= 0 ? 'eqFillProfit' : 'eqFillLoss';
-  const midPoint = points[Math.floor(points.length / 2)];
-
-  return `
-    <div class="chart-frame">
-      <div class="chart-y-axis mono">
-        <span>${escapeHtml(formatCompactMoney(maxVal, currency, true))}</span>
-        <span>${escapeHtml(formatCompactMoney(midVal, currency, true))}</span>
-        <span>${escapeHtml(formatCompactMoney(minVal, currency, true))}</span>
-      </div>
-      <div>
-        <div class="chart-wrap">
-          <svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-label="Equity curve">
-            <defs>
-              <linearGradient id="eqFillProfit" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#10b981" stop-opacity="0.26" />
-                <stop offset="100%" stop-color="#10b981" stop-opacity="0" />
-              </linearGradient>
-              <linearGradient id="eqFillLoss" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#ef4444" stop-opacity="0.26" />
-                <stop offset="100%" stop-color="#ef4444" stop-opacity="0" />
-              </linearGradient>
-            </defs>
-            <line x1="0" y1="${padY}" x2="${width}" y2="${padY}" stroke="#202026" stroke-width="1" vector-effect="non-scaling-stroke" />
-            <line x1="0" y1="${zeroY.toFixed(1)}" x2="${width}" y2="${zeroY.toFixed(1)}" stroke="#32323c" stroke-dasharray="4 4" stroke-width="1" vector-effect="non-scaling-stroke" />
-            <line x1="0" y1="${height - padY}" x2="${width}" y2="${height - padY}" stroke="#202026" stroke-width="1" vector-effect="non-scaling-stroke" />
-            <path d="${areaPath}" fill="url(#${fillId})" />
-            <path d="${linePath}" fill="none" stroke="${strokeColor}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" />
-          </svg>
-        </div>
-        <div class="chart-x-axis mono">
-          <span>${escapeHtml(points[1]?.label || 'Start')}</span>
-          <span>${escapeHtml(midPoint?.label || '')}</span>
-          <span>${escapeHtml(last.label || '')}</span>
-        </div>
-      </div>
-    </div>
-  `;
-}
+import { mountInteractiveLineChart } from './charts.js';
 
 export function renderDashboard(container, { onInspectTrade, onOpenAuth, onOpenDev }) {
   const trades = getActiveTrades();
@@ -130,7 +42,6 @@ export function renderDashboard(container, { onInspectTrade, onOpenAuth, onOpenD
       : '0.00';
   const avgRDisplay =
     stats.avgR !== null ? `${stats.avgR >= 0 ? '+' : ''}${formatNumber(stats.avgR, 2)}R` : '—';
-  const lastEquity = stats.equityPoints[stats.equityPoints.length - 1]?.value || 0;
 
   container.innerHTML = `
     ${
@@ -215,25 +126,20 @@ export function renderDashboard(container, { onInspectTrade, onOpenAuth, onOpenD
             <div class="card-title">Equity Curve</div>
             <div class="card-subtitle">Cumulative net P&amp;L over closed and partial exits</div>
           </div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span class="chart-stat-pill mono ${lastEquity > 0 ? 'text-profit' : lastEquity < 0 ? 'text-loss' : ''}">
-              ${escapeHtml(formatCurrency(lastEquity, currency, true))}
-            </span>
-            <div class="pill-group">
-              ${['30D', '90D', 'YTD', 'ALL']
-                .map(
-                  (tf) => `
-                <button class="pill ${state.timeframe === tf ? 'active' : ''}" data-tf="${tf}">
-                  ${tf}
-                </button>
-              `
-                )
-                .join('')}
-            </div>
+          <div class="pill-group">
+            ${['30D', '90D', 'YTD', 'ALL']
+              .map(
+                (tf) => `
+              <button class="pill ${state.timeframe === tf ? 'active' : ''}" data-tf="${tf}">
+                ${tf}
+              </button>
+            `
+              )
+              .join('')}
           </div>
         </div>
         <div class="card-body">
-          ${renderEquityChart(stats.equityPoints, currency)}
+          <div id="dash-equity-chart"></div>
         </div>
       </div>
 
@@ -378,6 +284,13 @@ export function renderDashboard(container, { onInspectTrade, onOpenAuth, onOpenD
       }
     </section>
   `;
+
+  mountInteractiveLineChart(container.querySelector('#dash-equity-chart'), {
+    points: stats.equityPoints,
+    currency,
+    mode: 'equity',
+    emptyText: 'Close a trade to see your equity curve here.'
+  });
 
   container.querySelector('#dash-signin-btn')?.addEventListener('click', onOpenAuth);
   container.querySelector('#dash-dev-btn')?.addEventListener('click', onOpenDev);
