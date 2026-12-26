@@ -559,7 +559,7 @@ export function openTradeModal(existingTrade = null, presetStrategyId = null) {
               <span class="form-label">Entries (Scale-In Supported) *</span>
               <button type="button" id="add-entry-btn" class="btn btn-secondary btn-sm">+ Add Entry</button>
             </div>
-            <div id="entries-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+            <div id="entries-list" style="display:flex;flex-direction:column;gap:10px;"></div>
           </div>
 
           <div class="leg-section">
@@ -567,7 +567,7 @@ export function openTradeModal(existingTrade = null, presetStrategyId = null) {
               <span class="form-label">Exits (Partial / Full Exits)</span>
               <button type="button" id="add-exit-btn" class="btn btn-secondary btn-sm">+ Add Exit</button>
             </div>
-            <div id="exits-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+            <div id="exits-list" style="display:flex;flex-direction:column;gap:10px;"></div>
           </div>
 
           <div class="calc-panel">
@@ -934,10 +934,19 @@ export function openTradeModal(existingTrade = null, presetStrategyId = null) {
       .map(
         (leg, idx) => `
       <div class="leg-row">
-        <input class="input mono" type="number" step="any" placeholder="Price" data-leg="${type}" data-idx="${idx}" data-field="price" value="${escapeHtml(leg.price)}" />
-        <input class="input mono" type="number" step="any" placeholder="Qty" data-leg="${type}" data-idx="${idx}" data-field="qty" value="${escapeHtml(leg.qty)}" />
-        <input class="input mono" type="number" step="any" placeholder="Fee" data-leg="${type}" data-idx="${idx}" data-field="fee" value="${escapeHtml(leg.fee)}" />
-        <button type="button" class="icon-btn" data-remove-leg="${type}" data-idx="${idx}" title="Remove">&times;</button>
+        <div class="leg-col">
+          <span class="leg-mini-label">Price</span>
+          <input class="input mono" type="number" step="any" placeholder="0.00" data-leg="${type}" data-idx="${idx}" data-field="price" value="${escapeHtml(leg.price)}" />
+        </div>
+        <div class="leg-col">
+          <span class="leg-mini-label">Qty</span>
+          <input class="input mono" type="number" step="any" placeholder="0" data-leg="${type}" data-idx="${idx}" data-field="qty" value="${escapeHtml(leg.qty)}" />
+        </div>
+        <div class="leg-col">
+          <span class="leg-mini-label">Fee</span>
+          <input class="input mono" type="number" step="any" placeholder="0" data-leg="${type}" data-idx="${idx}" data-field="fee" value="${escapeHtml(leg.fee)}" />
+        </div>
+        <button type="button" class="leg-del-btn" data-remove-leg="${type}" data-idx="${idx}" title="Remove">&times;</button>
       </div>
     `
       )
@@ -1234,6 +1243,12 @@ export function openTradeDetailModal(trade) {
                 </span>
               </div>
               <div class="calc-item">
+                <span class="calc-label">ROI %</span>
+                <span class="calc-val mono ${pnlCls}">
+                  ${m.status === 'OPEN' ? '—' : `${m.roiPct >= 0 ? '+' : ''}${formatNumber(m.roiPct, 2)}%`}
+                </span>
+              </div>
+              <div class="calc-item">
                 <span class="calc-label">Total Fees</span>
                 <span class="calc-val mono">${escapeHtml(formatCurrency(m.totalFees, currency))}</span>
               </div>
@@ -1252,6 +1267,12 @@ export function openTradeDetailModal(trade) {
                   <span class="calc-label">Realized R</span>
                   <span class="calc-val mono ${pnlCls}">
                     ${m.realizedR !== null ? `${m.realizedR >= 0 ? '+' : ''}${formatNumber(m.realizedR, 2)}R` : '—'}
+                  </span>
+                </div>
+                <div class="calc-item">
+                  <span class="calc-label">Planned R:R</span>
+                  <span class="calc-val mono">
+                    ${m.plannedRR !== null ? `1 : ${formatNumber(m.plannedRR, 2)}` : '—'}
                   </span>
                 </div>
                 <div class="calc-item">
@@ -1303,16 +1324,16 @@ export function openTradeDetailModal(trade) {
             <div class="card">
               <div class="card-header"><span class="card-title">Entries (${trade.entries?.length || 0})</span></div>
               <div class="table-wrap">
-                <table class="data-table">
+                <table class="data-table leg-table">
                   <thead>
-                    <tr><th>#</th><th class="num">Price</th><th class="num">Qty</th><th class="num">Fee</th></tr>
+                    <tr><th class="center">#</th><th class="num">Price</th><th class="num">Qty</th><th class="num">Fee</th></tr>
                   </thead>
                   <tbody>
                     ${(trade.entries || [])
                       .map(
                         (e, i) => `
                       <tr>
-                        <td class="text-muted">${i + 1}</td>
+                        <td class="center text-muted">${i + 1}</td>
                         <td class="num">${formatNumber(e.price, 4)}</td>
                         <td class="num">${formatNumber(e.qty, 4)}</td>
                         <td class="num">${formatNumber(e.fee || 0, 2)}</td>
@@ -1331,16 +1352,16 @@ export function openTradeDetailModal(trade) {
                 trade.exits?.length
                   ? `
                 <div class="table-wrap">
-                  <table class="data-table">
+                  <table class="data-table leg-table">
                     <thead>
-                      <tr><th>#</th><th class="num">Price</th><th class="num">Qty</th><th class="num">Fee</th></tr>
+                      <tr><th class="center">#</th><th class="num">Price</th><th class="num">Qty</th><th class="num">Fee</th></tr>
                     </thead>
                     <tbody>
                       ${trade.exits
                         .map(
                           (x, i) => `
                         <tr>
-                          <td class="text-muted">${i + 1}</td>
+                          <td class="center text-muted">${i + 1}</td>
                           <td class="num">${formatNumber(x.price, 4)}</td>
                           <td class="num">${formatNumber(x.qty, 4)}</td>
                           <td class="num">${formatNumber(x.fee || 0, 2)}</td>
