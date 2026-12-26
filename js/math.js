@@ -1,8 +1,50 @@
 export function calculateTradeMetrics(trade) {
-  const entries = Array.isArray(trade.entries) ? trade.entries : [];
-  const exits = Array.isArray(trade.exits) ? trade.exits : [];
+  const isSimple = trade.entryMode === 'simple';
   const dir = trade.side === 'SHORT' ? -1 : 1;
   const leverage = Math.max(1, Number(trade.leverage) || 1);
+  const multiplier = Math.max(0.0001, Number(trade.multiplier) || 1);
+
+  let durationMs = null;
+  if (trade.openedAt && trade.closedAt) {
+    const startTs = new Date(trade.openedAt).getTime();
+    const endTs = new Date(trade.closedAt).getTime();
+    if (!Number.isNaN(startTs) && !Number.isNaN(endTs) && endTs >= startTs) {
+      durationMs = endTs - startTs;
+    }
+  }
+
+  if (isSimple) {
+    const status = trade.simpleStatus === 'OPEN' ? 'OPEN' : 'CLOSED';
+    const totalFees = Math.max(0, Number(trade.fees) || 0);
+    const grossPnl = status === 'OPEN' ? 0 : Number(trade.manualPnl) || 0;
+    const netPnl = status === 'OPEN' ? 0 : grossPnl - totalFees;
+    const initialRisk = Number(trade.riskAmount) > 0 ? Number(trade.riskAmount) : null;
+    const realizedR = status !== 'OPEN' && initialRisk ? netPnl / initialRisk : null;
+
+    return {
+      entryMode: 'simple',
+      multiplier,
+      totalEntryQty: 0,
+      totalExitQty: 0,
+      remainingQty: 0,
+      avgEntry: 0,
+      avgExit: 0,
+      totalFees,
+      grossPnl,
+      netPnl,
+      marginUsed: 0,
+      roiPct: 0,
+      initialRisk,
+      plannedRR: null,
+      realizedR,
+      status,
+      overExited: false,
+      durationMs
+    };
+  }
+
+  const entries = Array.isArray(trade.entries) ? trade.entries : [];
+  const exits = Array.isArray(trade.exits) ? trade.exits : [];
 
   let totalEntryQty = 0;
   let entryValue = 0;
@@ -39,11 +81,12 @@ export function calculateTradeMetrics(trade) {
 
   const grossPnl =
     totalEntryQty > 0 && totalExitQty > 0
-      ? (avgExit - avgEntry) * totalExitQty * dir
+      ? (avgExit - avgEntry) * totalExitQty * multiplier * dir
       : 0;
   const netPnl = grossPnl - totalFees;
 
-  const marginUsed = entryValue > 0 ? entryValue / leverage : 0;
+  const notional = entryValue * multiplier;
+  const marginUsed = notional > 0 ? notional / leverage : 0;
   const roiPct = marginUsed > 0 ? (netPnl / marginUsed) * 100 : 0;
 
   let status = 'OPEN';
@@ -63,7 +106,7 @@ export function calculateTradeMetrics(trade) {
   if (sl > 0 && avgEntry > 0 && totalEntryQty > 0) {
     const riskPerUnit = dir === 1 ? avgEntry - sl : sl - avgEntry;
     if (riskPerUnit > 0) {
-      initialRisk = riskPerUnit * totalEntryQty;
+      initialRisk = riskPerUnit * totalEntryQty * multiplier;
       if (tp > 0) {
         const rewardPerUnit = dir === 1 ? tp - avgEntry : avgEntry - tp;
         if (rewardPerUnit > 0) {
@@ -77,6 +120,8 @@ export function calculateTradeMetrics(trade) {
   }
 
   return {
+    entryMode: 'detailed',
+    multiplier,
     totalEntryQty,
     totalExitQty,
     remainingQty,
@@ -91,14 +136,16 @@ export function calculateTradeMetrics(trade) {
     plannedRR,
     realizedR,
     status,
-    overExited
+    overExited,
+    durationMs
   };
 }
 
-export function calculateDashboardStats(trades, timeframe = 'ALL') {
+export function calculateDashboardStats(trades, timeframe = 'ALL', startingBalance = 0) {
   const now = Date.now();
   const startOfYear = new Date(new Date().getFullYear(), 0, 1).getTime();
   const dayMs = 86400000;
+  const startBal = Math.max(0, Number(startingBalance) || 0);
 
   const inRange = trades.filter((t) => {
     if (timeframe === 'ALL') return true;
@@ -127,9 +174,9 @@ export function calculateDashboardStats(trades, timeframe = 'ALL') {
   let grossLosses = 0;
   let rSum = 0;
   let rCount = 0;
-  let runningEquity = 0;
+  let runningEquity = startBal;
 
-  const equityPoints = [{ label: 'Start', value: 0 }];
+  const equityPoints = [{ label: 'Start', value: startBal }];
   const marketMap = new Map();
 
   for (const t of sortedAsc) {
@@ -171,6 +218,7 @@ export function calculateDashboardStats(trades, timeframe = 'ALL') {
   const profitFactor =
     grossLosses > 0 ? grossWins / grossLosses : grossWins > 0 ? Infinity : 0;
   const avgR = rCount > 0 ? rSum / rCount : null;
+  const returnPct = startBal > 0 ? (netPnl / startBal) * 100 : null;
 
   const totalCount = enriched.length || 1;
   const marketBreakdown = Array.from(marketMap.values())
@@ -185,6 +233,9 @@ export function calculateDashboardStats(trades, timeframe = 'ALL') {
     .slice(0, 6);
 
   return {
+    startingBalance: startBal,
+    currentBalance: startBal + netPnl,
+    returnPct,
     netPnl,
     totalFees,
     totalTrades: enriched.length,
@@ -230,6 +281,19 @@ export function formatNumber(value, decimals = 2) {
   });
 }
 
+export function formatDuration(ms) {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return '—';
+  const totalMins = Math.round(ms / 60000);
+  if (totalMins < 1) return '<1m';
+  if (totalMins < 60) return `${totalMins}m`;
+  const hours = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  if (hours < 24) return mins ? `${hours}h ${mins}m` : `${hours}h`;
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return remHours ? `${days}d ${remHours}h` : `${days}d`;
+}
+
 export function formatShortDate(value) {
   if (!value) return '—';
   const d = new Date(value);
@@ -251,7 +315,11 @@ export function formatReportDate(isoDateKey, style = 'compact') {
   const year = d.getFullYear();
 
   if (style === 'iso') {
-    return { main: isoDateKey, sub: weekday, axis: `${String(parts[1]).padStart(2, '0')}/${String(day).padStart(2, '0')}` };
+    return {
+      main: isoDateKey,
+      sub: weekday,
+      axis: `${String(parts[1]).padStart(2, '0')}/${String(day).padStart(2, '0')}`
+    };
   }
   if (style === 'short') {
     return { main: `${mon} ${day}`, sub: `${weekday}, ${year}`, axis: `${mon} ${day}` };
@@ -405,7 +473,17 @@ function getMonthInfo(d) {
   };
 }
 
-function finalizeGroupMap(map, sortByKey = false) {
+const WEEKDAY_ORDER = [
+  { key: '1', label: 'Monday', short: 'Mon' },
+  { key: '2', label: 'Tuesday', short: 'Tue' },
+  { key: '3', label: 'Wednesday', short: 'Wed' },
+  { key: '4', label: 'Thursday', short: 'Thu' },
+  { key: '5', label: 'Friday', short: 'Fri' },
+  { key: '6', label: 'Saturday', short: 'Sat' },
+  { key: '7', label: 'Sunday', short: 'Sun' }
+];
+
+function finalizeGroupMap(map, sortMode = 'pnl') {
   const arr = Array.from(map.values()).map((g) => {
     const winRate = g.trades > 0 ? (g.wins / g.trades) * 100 : 0;
     const profitFactor =
@@ -419,7 +497,7 @@ function finalizeGroupMap(map, sortByKey = false) {
     };
   });
 
-  if (sortByKey) {
+  if (sortMode === 'key') {
     arr.sort((a, b) => a.key.localeCompare(b.key));
   } else {
     arr.sort((a, b) => b.netPnl - a.netPnl);
@@ -428,10 +506,18 @@ function finalizeGroupMap(map, sortByKey = false) {
 }
 
 export function calculateAnalytics(trades, strategies = [], filters = {}) {
-  const { timeframe = 'ALL', market = 'ALL', strategyId = 'ALL', dateStyle = 'compact' } = filters;
+  const {
+    timeframe = 'ALL',
+    market = 'ALL',
+    strategyId = 'ALL',
+    dateStyle = 'compact',
+    startingBalance = 0
+  } = filters;
+
   const now = Date.now();
   const startOfYear = new Date(new Date().getFullYear(), 0, 1).getTime();
   const dayMs = 86400000;
+  const startBal = Math.max(0, Number(startingBalance) || 0);
 
   const stratMap = new Map(strategies.map((s) => [s.id, s]));
 
@@ -468,8 +554,15 @@ export function calculateAnalytics(trades, strategies = [], filters = {}) {
   let rSum = 0;
   let rCount = 0;
 
-  let runningEquity = 0;
-  let peakEquity = 0;
+  let holdSum = 0;
+  let holdCount = 0;
+  let winHoldSum = 0;
+  let winHoldCount = 0;
+  let lossHoldSum = 0;
+  let lossHoldCount = 0;
+
+  let runningEquity = startBal;
+  let peakEquity = startBal;
   let maxDrawdown = 0;
   let maxDrawdownPct = null;
 
@@ -478,7 +571,7 @@ export function calculateAnalytics(trades, strategies = [], filters = {}) {
   let curLossStreak = 0;
   let maxLossStreak = 0;
 
-  const equityPoints = [{ label: 'Start', value: 0 }];
+  const equityPoints = [{ label: 'Start', value: startBal }];
   const drawdownPoints = [{ label: 'Start', value: 0 }];
 
   const dailyMap = new Map();
@@ -487,6 +580,8 @@ export function calculateAnalytics(trades, strategies = [], filters = {}) {
   const byStrategyMap = new Map();
   const byAssetMap = new Map();
   const bySessionMap = new Map();
+  const byDayMap = new Map();
+  const bySideMap = new Map();
 
   function addToBucket(map, key, label, m, extra = {}) {
     if (!map.has(key)) {
@@ -534,6 +629,18 @@ export function calculateAnalytics(trades, strategies = [], filters = {}) {
     realizedCount += 1;
     totalNetPnl += m.netPnl;
 
+    if (m.durationMs !== null) {
+      holdSum += m.durationMs;
+      holdCount += 1;
+      if (m.netPnl > 0) {
+        winHoldSum += m.durationMs;
+        winHoldCount += 1;
+      } else if (m.netPnl < 0) {
+        lossHoldSum += m.durationMs;
+        lossHoldCount += 1;
+      }
+    }
+
     if (m.netPnl > 0) {
       wins += 1;
       grossWins += m.netPnl;
@@ -562,8 +669,11 @@ export function calculateAnalytics(trades, strategies = [], filters = {}) {
     const dd = runningEquity - peakEquity;
     if (Math.abs(dd) > maxDrawdown) {
       maxDrawdown = Math.abs(dd);
-      if (peakEquity > 0) {
-        maxDrawdownPct = (maxDrawdown / peakEquity) * 100;
+    }
+    if (peakEquity > 0 && dd < 0) {
+      const ddPct = (Math.abs(dd) / peakEquity) * 100;
+      if (maxDrawdownPct === null || ddPct > maxDrawdownPct) {
+        maxDrawdownPct = ddPct;
       }
     }
 
@@ -585,6 +695,10 @@ export function calculateAnalytics(trades, strategies = [], filters = {}) {
 
       const sess = getTradingSession(d);
       addToBucket(bySessionMap, sess.key, sess.key, m, { sub: sess.sub });
+
+      const dowIdx = d.getDay() === 0 ? 6 : d.getDay() - 1;
+      const wd = WEEKDAY_ORDER[dowIdx];
+      addToBucket(byDayMap, wd.key, wd.label, m, { sub: wd.short });
     }
 
     const strat = t.strategyId ? stratMap.get(t.strategyId) : null;
@@ -597,6 +711,12 @@ export function calculateAnalytics(trades, strategies = [], filters = {}) {
 
     const aKey = (t.symbol || 'UNKNOWN').toUpperCase();
     addToBucket(byAssetMap, aKey, aKey, m, { sub: t.market || 'Other' });
+
+    const sideKey = t.side === 'SHORT' ? 'SHORT' : 'LONG';
+    addToBucket(bySideMap, sideKey, sideKey === 'LONG' ? 'Long Positions' : 'Short Positions', m, {
+      color: sideKey === 'LONG' ? '#10b981' : '#ef4444',
+      sub: sideKey
+    });
   }
 
   const winRate = realizedCount > 0 ? (wins / realizedCount) * 100 : 0;
@@ -610,8 +730,12 @@ export function calculateAnalytics(trades, strategies = [], filters = {}) {
     realizedCount > 0
       ? (winRate / 100) * avgWin - ((100 - winRate) / 100) * avgLoss
       : 0;
+  const returnPct = startBal > 0 ? (totalNetPnl / startBal) * 100 : null;
 
   return {
+    startingBalance: startBal,
+    currentBalance: startBal + totalNetPnl,
+    returnPct,
     totalTrades: enriched.length,
     realizedCount,
     openCount,
@@ -632,17 +756,22 @@ export function calculateAnalytics(trades, strategies = [], filters = {}) {
     maxDrawdownPct,
     maxWinStreak,
     maxLossStreak,
+    avgHoldMs: holdCount > 0 ? holdSum / holdCount : null,
+    avgWinHoldMs: winHoldCount > 0 ? winHoldSum / winHoldCount : null,
+    avgLossHoldMs: lossHoldCount > 0 ? lossHoldSum / lossHoldCount : null,
     equityPoints,
     drawdownPoints,
     reports: {
-      daily: finalizeGroupMap(dailyMap, true),
-      weekly: finalizeGroupMap(weeklyMap, true),
-      monthly: finalizeGroupMap(monthlyMap, true)
+      daily: finalizeGroupMap(dailyMap, 'key'),
+      weekly: finalizeGroupMap(weeklyMap, 'key'),
+      monthly: finalizeGroupMap(monthlyMap, 'key')
     },
     breakdowns: {
-      strategy: finalizeGroupMap(byStrategyMap, false),
-      asset: finalizeGroupMap(byAssetMap, false),
-      session: finalizeGroupMap(bySessionMap, false)
+      strategy: finalizeGroupMap(byStrategyMap, 'pnl'),
+      asset: finalizeGroupMap(byAssetMap, 'pnl'),
+      session: finalizeGroupMap(bySessionMap, 'pnl'),
+      day: finalizeGroupMap(byDayMap, 'key'),
+      side: finalizeGroupMap(bySideMap, 'pnl')
     }
   };
 }
