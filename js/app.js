@@ -1,5 +1,14 @@
 import { isFirebaseConfigured } from './config.js';
-import { state, subscribe, setState, setRoute, showToast } from './state.js';
+import {
+  state,
+  subscribe,
+  setState,
+  setRoute,
+  isDevDataActive,
+  updateDevMode,
+  regenerateDevData,
+  showToast
+} from './state.js';
 import {
   initAuth,
   signInEmail,
@@ -40,6 +49,114 @@ let unsubUserData = null;
 function closeMobileSidebar() {
   document.getElementById('sidebar')?.classList.remove('open');
   document.getElementById('mobile-backdrop')?.classList.remove('open');
+}
+
+function openDevModal() {
+  const root = document.getElementById('modal-root');
+  if (!root) return;
+
+  const dev = state.devMode;
+
+  root.innerHTML = `
+    <div class="modal-overlay" id="dev-overlay">
+      <div class="modal">
+        <div class="modal-header">
+          <div class="modal-title">Dev Testing Mode</div>
+          <button class="icon-btn" id="dev-close">&times;</button>
+        </div>
+
+        <form id="dev-modal-form" class="modal-body">
+          <div class="text-secondary" style="font-size:12px;">
+            Preview and test the whole app with customizable fake trades. Nothing is written to Firebase.
+          </div>
+
+          <label class="toggle-row">
+            <span><strong>Enable Dev Testing Data</strong></span>
+            <span class="switch">
+              <input type="checkbox" id="dm-enabled" ${dev.enabled ? 'checked' : ''} />
+              <span class="switch-slider"></span>
+            </span>
+          </label>
+
+          <div class="form-grid-3">
+            <div class="form-group">
+              <label class="form-label">Trades (4–200)</label>
+              <input id="dm-count" class="input mono" type="number" min="4" max="200" value="${escapeHtml(dev.tradeCount)}" />
+            </div>
+
+            <div class="form-group">
+              <label class="form-label">Win Rate (%)</label>
+              <input id="dm-wr" class="input mono" type="number" min="10" max="95" value="${escapeHtml(dev.winRate)}" />
+            </div>
+
+            <div class="form-group">
+              <label class="form-label">Days Span</label>
+              <input id="dm-days" class="input mono" type="number" min="7" max="365" value="${escapeHtml(dev.daysSpan)}" />
+            </div>
+          </div>
+
+          <div class="toggle-grid">
+            <label class="toggle-row">
+              <span>Include Strategies</span>
+              <span class="switch">
+                <input type="checkbox" id="dm-strats" ${dev.includeStrategies ? 'checked' : ''} />
+                <span class="switch-slider"></span>
+              </span>
+            </label>
+
+            <label class="toggle-row">
+              <span>Include Stop Loss (R)</span>
+              <span class="switch">
+                <input type="checkbox" id="dm-risk" ${dev.includeRiskData ? 'checked' : ''} />
+                <span class="switch-slider"></span>
+              </span>
+            </label>
+          </div>
+
+          <div class="modal-footer" style="padding:12px 0 0;border-top:1px solid var(--border-subtle);flex-wrap:wrap;">
+            <button type="button" id="dm-shuffle" class="btn btn-secondary btn-sm" style="margin-right:auto;">Shuffle</button>
+            <button type="button" id="dm-cancel" class="btn btn-ghost btn-sm">Close</button>
+            <button type="submit" class="btn btn-dev btn-sm">Apply</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+
+  root.querySelector('#dev-close').addEventListener('click', closeModal);
+  root.querySelector('#dm-cancel').addEventListener('click', closeModal);
+  root.querySelector('#dev-overlay').addEventListener('click', (e) => {
+    if (e.target.id === 'dev-overlay') closeModal();
+  });
+
+  function readModalDev() {
+    return {
+      enabled: root.querySelector('#dm-enabled').checked,
+      tradeCount: Math.max(4, Math.min(200, Number(root.querySelector('#dm-count').value) || 36)),
+      winRate: Math.max(10, Math.min(95, Number(root.querySelector('#dm-wr').value) || 58)),
+      daysSpan: Math.max(7, Math.min(365, Number(root.querySelector('#dm-days').value) || 75)),
+      includeStrategies: root.querySelector('#dm-strats').checked,
+      includeRiskData: root.querySelector('#dm-risk').checked
+    };
+  }
+
+  root.querySelector('#dm-shuffle').addEventListener('click', () => {
+    updateDevMode({ ...readModalDev(), enabled: true });
+    regenerateDevData();
+    showToast('Shuffled new test trades', 'success');
+    closeModal();
+  });
+
+  root.querySelector('#dev-modal-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const cfg = readModalDev();
+    updateDevMode(cfg);
+    showToast(
+      cfg.enabled ? `Dev Mode active (${cfg.tradeCount} trades)` : 'Dev Mode turned off',
+      'info'
+    );
+    closeModal();
+  });
 }
 
 function openAuthModal() {
@@ -181,7 +298,12 @@ function renderShell() {
   if (titleEl) titleEl.textContent = ROUTE_TITLES[state.route] || 'EdgeLedger';
 
   if (badgeEl) {
-    if (state.user) {
+    badgeEl.style.cursor = 'pointer';
+    badgeEl.title = 'Click to open Dev Testing Mode';
+    if (isDevDataActive()) {
+      badgeEl.textContent = `Dev Mode (${state.devMode.tradeCount})`;
+      badgeEl.className = 'badge badge-partial';
+    } else if (state.user) {
       badgeEl.textContent = 'Cloud Synced';
       badgeEl.className = 'badge badge-live';
     } else {
@@ -217,7 +339,7 @@ function renderShell() {
         <div class="user-card">
           <div class="avatar">PR</div>
           <div class="user-meta">
-            <span class="user-name">Preview Mode</span>
+            <span class="user-name">${isDevDataActive() ? 'Dev Testing' : 'Preview Mode'}</span>
             <span class="user-role">Not signed in</span>
           </div>
         </div>
@@ -235,18 +357,26 @@ function renderActiveView() {
   if (state.route === 'dashboard') {
     renderDashboard(view, {
       onInspectTrade: (trade) => openTradeDetailModal(trade),
-      onOpenAuth: openAuthModal
+      onOpenAuth: openAuthModal,
+      onOpenDev: openDevModal
     });
   } else if (state.route === 'journal') {
-    renderJournal(view, { onOpenAuth: openAuthModal });
+    renderJournal(view, {
+      onOpenAuth: openAuthModal,
+      onOpenDev: openDevModal
+    });
   } else if (state.route === 'strategies') {
     renderStrategies(view, {
       onOpenAuth: openAuthModal,
+      onOpenDev: openDevModal,
       onLogTradeWithStrategy: (strategyId) => openTradeModal(null, strategyId),
       onInspectTrade: (trade) => openTradeDetailModal(trade)
     });
   } else if (state.route === 'analytics') {
-    renderAnalytics(view, { onOpenAuth: openAuthModal });
+    renderAnalytics(view, {
+      onOpenAuth: openAuthModal,
+      onOpenDev: openDevModal
+    });
   } else if (state.route === 'accounts') {
     renderArchitecture(view);
   } else if (state.route === 'settings') {
@@ -278,6 +408,8 @@ function bindGlobalEvents() {
 
   document.getElementById('mobile-backdrop')?.addEventListener('click', closeMobileSidebar);
 
+  document.getElementById('mode-badge')?.addEventListener('click', openDevModal);
+
   document.getElementById('topbar-auth-btn')?.addEventListener('click', () => {
     if (state.user) {
       handleSignOut();
@@ -288,7 +420,7 @@ function bindGlobalEvents() {
 
   document.getElementById('topbar-new-trade')?.addEventListener('click', () => {
     if (!state.user) {
-      showToast('Sign in or start a guest session to log trades.', 'info');
+      showToast('Sign in or start a guest session to log real trades.', 'info');
       openAuthModal();
       return;
     }
