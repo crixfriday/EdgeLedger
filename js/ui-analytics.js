@@ -2,12 +2,14 @@ import {
   calculateAnalytics,
   formatCurrency,
   formatNumber,
+  formatDuration,
   escapeHtml
 } from './math.js';
 import {
   state,
   getActiveTrades,
   getActiveStrategies,
+  getStartingBalance,
   isDevDataActive,
   updatePreferences,
   applyViewPreset
@@ -48,6 +50,14 @@ function formatR(val) {
   return `${val >= 0 ? '+' : ''}${formatNumber(val, 2)}R`;
 }
 
+const BREAKDOWN_LABELS = {
+  strategy: 'Strategy',
+  asset: 'Asset',
+  session: 'Session',
+  day: 'Day of Week',
+  side: 'Direction'
+};
+
 export function renderAnalytics(container, { onOpenAuth, onOpenDev }) {
   const af = state.analytics;
   const prefs = state.preferences;
@@ -55,12 +65,14 @@ export function renderAnalytics(container, { onOpenAuth, onOpenDev }) {
   const trades = getActiveTrades();
   const strategies = getActiveStrategies();
   const currency = state.profile.currency || 'USD';
+  const startingBalance = getStartingBalance();
 
   const data = calculateAnalytics(trades, strategies, {
     timeframe: af.timeframe,
     market: af.market,
     strategyId: af.strategyId,
-    dateStyle: prefs.dateStyle
+    dateStyle: prefs.dateStyle,
+    startingBalance
   });
 
   const showPF = Boolean(prefs.showProfitFactor);
@@ -80,16 +92,22 @@ export function renderAnalytics(container, { onOpenAuth, onOpenDev }) {
       ? `1 : ${formatNumber(data.payoffRatio, 2)}`
       : '—';
 
+  const netSubText =
+    data.returnPct !== null
+      ? `${data.returnPct >= 0 ? '+' : ''}${formatNumber(data.returnPct, 2)}% on ${formatCurrency(startingBalance, currency)}`
+      : `Fees: ${formatCurrency(data.totalFees, currency)}`;
+
   const reportRows = data.reports[af.reportPeriod] || [];
   const reportRowsNewest = [...reportRows].reverse();
   const breakdownRows = data.breakdowns[af.breakdownTab] || [];
+  const showColorDot = af.breakdownTab === 'strategy' || af.breakdownTab === 'side';
 
   const kpiCards = [
     `
       <div class="kpi-card">
         <span class="kpi-label">Total Net P&amp;L</span>
         <span class="kpi-value mono ${pnlCls}">${escapeHtml(formatCurrency(data.totalNetPnl, currency, true))}</span>
-        <span class="kpi-sub mono">Fees: ${escapeHtml(formatCurrency(data.totalFees, currency))}</span>
+        <span class="kpi-sub mono">${escapeHtml(netSubText)}</span>
       </div>
     `,
     `
@@ -129,7 +147,7 @@ export function renderAnalytics(container, { onOpenAuth, onOpenDev }) {
           ${data.maxDrawdown > 0 ? `-${escapeHtml(formatCurrency(data.maxDrawdown, currency))}` : escapeHtml(formatCurrency(0, currency))}
         </span>
         <span class="kpi-sub mono">
-          ${data.maxDrawdownPct !== null ? `${formatNumber(data.maxDrawdownPct, 1)}% off peak` : 'Peak-to-trough drop'}
+          ${data.maxDrawdownPct !== null ? `${formatNumber(data.maxDrawdownPct, 2)}% off equity peak` : 'Peak-to-trough drop'}
         </span>
       </div>
     `);
@@ -320,7 +338,7 @@ export function renderAnalytics(container, { onOpenAuth, onOpenDev }) {
         <div class="card-header">
           <div>
             <div class="card-title">Equity Curve</div>
-            <div class="card-subtitle">Cumulative net P&amp;L across closed trades</div>
+            <div class="card-subtitle">${startingBalance > 0 ? 'Account balance across closed trades' : 'Cumulative net P&L across closed trades'}</div>
           </div>
         </div>
         <div class="card-body">
@@ -476,20 +494,22 @@ export function renderAnalytics(container, { onOpenAuth, onOpenDev }) {
       }
     </section>
 
-    <!-- Breakdown by Strategy, Asset, Session -->
+    <!-- Breakdown by Strategy, Asset, Session, Day, Direction -->
     <section class="card">
       <div class="card-header">
         <div>
           <div class="card-title">Performance Breakdown</div>
-          <div class="card-subtitle">Compare results by strategy, asset, or trading session (UTC)</div>
+          <div class="card-subtitle">Compare results by strategy, asset, session, weekday, or direction</div>
         </div>
       </div>
 
-      <div class="tabs" style="padding: 0 18px;">
+      <div class="tabs" style="padding: 0 18px; overflow-x: auto; white-space: nowrap;">
         ${[
-          { id: 'strategy', label: 'By Strategy' },
-          { id: 'asset', label: 'By Asset' },
-          { id: 'session', label: 'By Session' }
+          { id: 'strategy', label: 'Strategy' },
+          { id: 'asset', label: 'Asset' },
+          { id: 'session', label: 'Session' },
+          { id: 'day', label: 'Day' },
+          { id: 'side', label: 'Long / Short' }
         ]
           .map(
             (t) => `
@@ -508,7 +528,7 @@ export function renderAnalytics(container, { onOpenAuth, onOpenDev }) {
           <table class="data-table">
             <thead>
               <tr>
-                <th>${af.breakdownTab === 'strategy' ? 'Strategy' : af.breakdownTab === 'asset' ? 'Asset' : 'Session'}</th>
+                <th>${escapeHtml(BREAKDOWN_LABELS[af.breakdownTab] || 'Group')}</th>
                 <th class="num">Trades</th>
                 <th class="num">Win Rate</th>
                 ${showPF ? `<th class="num">Profit Factor</th>` : ''}
@@ -525,7 +545,7 @@ export function renderAnalytics(container, { onOpenAuth, onOpenDev }) {
                       <td>
                         <div style="display:flex;align-items:center;gap:8px;">
                           ${
-                            af.breakdownTab === 'strategy'
+                            showColorDot
                               ? `<span class="strategy-dot" style="background:${escapeHtml(b.color || '#71717a')};"></span>`
                               : ''
                           }
@@ -557,7 +577,7 @@ export function renderAnalytics(container, { onOpenAuth, onOpenDev }) {
                   <div class="metric-card-head">
                     <div style="display:flex;align-items:center;gap:8px;min-width:0;">
                       ${
-                        af.breakdownTab === 'strategy'
+                        showColorDot
                           ? `<span class="strategy-dot" style="background:${escapeHtml(b.color || '#71717a')};"></span>`
                           : ''
                       }
@@ -631,6 +651,19 @@ export function renderAnalytics(container, { onOpenAuth, onOpenDev }) {
           <span class="calc-label">Avg Loss</span>
           <span class="calc-val mono text-loss">-${escapeHtml(formatCurrency(data.avgLoss, currency))}</span>
         </div>
+        ${
+          data.avgHoldMs !== null
+            ? `
+          <div class="calc-item">
+            <span class="calc-label">Avg Hold (W / L)</span>
+            <span class="calc-val mono">${escapeHtml(formatDuration(data.avgHoldMs))}</span>
+            <span class="text-muted mono" style="font-size:11px;">
+              ${escapeHtml(formatDuration(data.avgWinHoldMs))} / ${escapeHtml(formatDuration(data.avgLossHoldMs))}
+            </span>
+          </div>
+        `
+            : ''
+        }
         <div class="calc-item">
           <span class="calc-label">Total Fees</span>
           <span class="calc-val mono">${escapeHtml(formatCurrency(data.totalFees, currency))}</span>
@@ -645,6 +678,7 @@ export function renderAnalytics(container, { onOpenAuth, onOpenDev }) {
 
   mountInteractiveLineChart(container.querySelector('#an-equity-chart'), {
     points: data.equityPoints,
+    baseline: startingBalance,
     currency,
     mode: 'equity',
     emptyText: 'Close a trade to see your equity curve.'
