@@ -8,9 +8,12 @@ import {
 } from './math.js';
 import {
   state,
+  getActiveTrades,
+  getActiveStrategies,
   getFilteredTrades,
   getStrategyById,
   getAllTags,
+  isDevDataActive,
   showToast
 } from './state.js';
 import { createTrade, updateTrade, deleteTrade } from './db.js';
@@ -102,14 +105,17 @@ function renderJournalResults(container) {
     metrics: calculateTradeMetrics(t)
   }));
 
+  const prefs = state.preferences;
   const currency = state.profile.currency || 'USD';
   let netPnl = 0;
   let wins = 0;
   let realized = 0;
   let activeCount = 0;
+  let hasAnyR = false;
 
   for (const t of filtered) {
     const m = t.metrics;
+    if (m.realizedR !== null) hasAnyR = true;
     if (m.status === 'OPEN') {
       activeCount += 1;
     } else {
@@ -119,6 +125,10 @@ function renderJournalResults(container) {
       if (m.netPnl > 0) wins += 1;
     }
   }
+
+  const showRCol =
+    prefs.showRiskReward === 'on' ||
+    (prefs.showRiskReward === 'auto' && hasAnyR);
 
   const winRate = realized > 0 ? (wins / realized) * 100 : 0;
   const pnlCls = netPnl > 0 ? 'text-profit' : netPnl < 0 ? 'text-loss' : '';
@@ -167,7 +177,7 @@ function renderJournalResults(container) {
               <th>Status</th>
               <th class="num">Avg Entry</th>
               <th class="num">Avg Exit</th>
-              <th class="num">R-Mult</th>
+              ${showRCol ? `<th class="num">R-Mult</th>` : ''}
               <th class="num">Net P&amp;L</th>
             </tr>
           </thead>
@@ -200,7 +210,7 @@ function renderJournalResults(container) {
                     <td><span class="badge ${statusCls}">${escapeHtml(m.status)}</span></td>
                     <td class="num">${formatNumber(m.avgEntry, 4)}</td>
                     <td class="num">${m.totalExitQty > 0 ? formatNumber(m.avgExit, 4) : '—'}</td>
-                    <td class="num ${netCls}">${rText}</td>
+                    ${showRCol ? `<td class="num ${netCls}">${rText}</td>` : ''}
                     <td class="num ${netCls}">
                       ${m.status === 'OPEN' ? '—' : escapeHtml(formatCurrency(m.netPnl, currency, true))}
                     </td>
@@ -240,7 +250,9 @@ function renderJournalResults(container) {
               </div>
               <div class="trade-card-bottom text-secondary" style="font-size:12px;">
                 <span>${escapeHtml(t.market)} &middot; ${escapeHtml(formatShortDate(t.openedAt))}</span>
-                <span class="mono">Entry ${formatNumber(m.avgEntry, 4)}</span>
+                <span class="mono">
+                  Entry ${formatNumber(m.avgEntry, 4)}${showRCol && m.realizedR !== null ? ` &middot; ${m.realizedR >= 0 ? '+' : ''}${formatNumber(m.realizedR, 2)}R` : ''}
+                </span>
               </div>
               ${
                 t.strategyId || t.strategyName || t.tags?.length
@@ -259,37 +271,63 @@ function renderJournalResults(container) {
     </div>
   `;
 
+  const allTrades = getActiveTrades();
   listHost.querySelectorAll('[data-trade-id]').forEach((el) => {
     el.addEventListener('click', () => {
-      const found = state.trades.find((t) => t.id === el.dataset.tradeId);
+      const found = allTrades.find((t) => t.id === el.dataset.tradeId);
       if (found) openTradeDetailModal(found);
     });
   });
 }
 
-export function renderJournal(container, { onOpenAuth }) {
-  if (!state.user) {
+export function renderJournal(container, { onOpenAuth, onOpenDev }) {
+  const devActive = isDevDataActive();
+
+  if (!state.user && !devActive) {
     container.innerHTML = `
       <div class="card">
         <div class="empty-state">
           <span class="badge badge-muted">Private Cloud Storage</span>
           <div class="empty-title">Sign in to access your Trade Journal</div>
           <div class="empty-desc">
-            Your trades, partial exits, notes, and screenshots are saved securely under your own account.
+            Your trades, partial exits, notes, and screenshots are saved securely under your own account — or turn on Dev Mode to test with sample trades.
           </div>
-          <button id="journal-auth-btn" class="btn btn-primary" style="margin-top:6px;">Sign In / Guest Session</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:6px;">
+            <button id="journal-dev-btn" class="btn btn-dev">Dev Mode</button>
+            <button id="journal-auth-btn" class="btn btn-primary">Sign In / Guest Session</button>
+          </div>
         </div>
       </div>
     `;
     container.querySelector('#journal-auth-btn')?.addEventListener('click', onOpenAuth);
+    container.querySelector('#journal-dev-btn')?.addEventListener('click', onOpenDev);
     return;
   }
 
   const f = state.filters;
   const allTags = getAllTags();
+  const strategies = getActiveStrategies();
 
   container.innerHTML = `
-    <section id="journal-kpis" class="kpi-grid"></section>
+    ${
+      devActive
+        ? `
+      <div class="dev-banner">
+        <div>
+          <div style="font-weight:600;color:var(--warning);font-size:13px;">
+            Dev Testing Mode Active (${state.devMode.tradeCount} test trades)
+          </div>
+          <div class="text-secondary" style="font-size:12px;">
+            Browsing generated test trades (read-only). Turn off Dev Mode to edit your real journal.
+          </div>
+        </div>
+        <button id="journal-dev-btn" class="btn btn-dev btn-sm">Configure Dev Data</button>
+      </div>
+    `
+        : ''
+    }
+
+    <section id="journal-kpis" class="kpi-grid-auto"></section>
 
     <section class="card">
       <div class="card-body">
@@ -305,7 +343,7 @@ export function renderJournal(container, { onOpenAuth }) {
           <select id="filter-strategy" class="select" style="width:auto;">
             <option value="ALL" ${f.strategyId === 'ALL' ? 'selected' : ''}>All Strategies</option>
             <option value="NONE" ${f.strategyId === 'NONE' ? 'selected' : ''}>No Strategy</option>
-            ${state.strategies
+            ${strategies
               .map(
                 (s) =>
                   `<option value="${escapeHtml(s.id)}" ${f.strategyId === s.id ? 'selected' : ''}>${escapeHtml(s.name)}</option>`
@@ -338,7 +376,11 @@ export function renderJournal(container, { onOpenAuth }) {
             <option value="CLOSED" ${f.status === 'CLOSED' ? 'selected' : ''}>Closed</option>
           </select>
 
-          <button id="journal-add-btn" class="btn btn-primary">+ Log Trade</button>
+          ${
+            !devActive
+              ? `<button id="journal-add-btn" class="btn btn-primary">+ Log Trade</button>`
+              : ''
+          }
         </div>
       </div>
     </section>
@@ -347,6 +389,8 @@ export function renderJournal(container, { onOpenAuth }) {
   `;
 
   renderJournalResults(container);
+
+  container.querySelector('#journal-dev-btn')?.addEventListener('click', onOpenDev);
 
   container.querySelector('#journal-search')?.addEventListener('input', (e) => {
     state.filters.search = e.target.value;
@@ -384,6 +428,11 @@ export function renderJournal(container, { onOpenAuth }) {
 }
 
 export function openTradeModal(existingTrade = null, presetStrategyId = null) {
+  if (isDevDataActive()) {
+    showToast('Turn off Dev Testing Mode first to log real trades.', 'info');
+    return;
+  }
+
   const root = document.getElementById('modal-root');
   if (!root) return;
 
@@ -469,12 +518,12 @@ export function openTradeModal(existingTrade = null, presetStrategyId = null) {
 
           <div class="form-grid-2">
             <div class="form-group">
-              <label class="form-label">Stop Loss</label>
-              <input id="tf-sl" class="input mono" type="number" step="any" placeholder="Optional" value="${escapeHtml(draft.stopLoss)}" />
+              <label class="form-label">Stop Loss (Optional — enables R:R)</label>
+              <input id="tf-sl" class="input mono" type="number" step="any" placeholder="Leave blank for simple log" value="${escapeHtml(draft.stopLoss)}" />
             </div>
 
             <div class="form-group">
-              <label class="form-label">Take Profit</label>
+              <label class="form-label">Take Profit (Optional)</label>
               <input id="tf-tp" class="input mono" type="number" step="any" placeholder="Optional" value="${escapeHtml(draft.takeProfit)}" />
             </div>
           </div>
@@ -807,46 +856,69 @@ export function openTradeModal(existingTrade = null, presetStrategyId = null) {
     warn.style.display = m.overExited ? 'block' : 'none';
     const pnlCls = m.netPnl > 0 ? 'text-profit' : m.netPnl < 0 ? 'text-loss' : '';
 
-    grid.innerHTML = `
-      <div class="calc-item">
-        <span class="calc-label">Avg Entry</span>
-        <span class="calc-val mono">${m.avgEntry ? formatNumber(m.avgEntry, 4) : '—'}</span>
-      </div>
-      <div class="calc-item">
-        <span class="calc-label">Avg Exit</span>
-        <span class="calc-val mono">${m.avgExit ? formatNumber(m.avgExit, 4) : '—'}</span>
-      </div>
-      <div class="calc-item">
-        <span class="calc-label">Net P&amp;L</span>
-        <span class="calc-val mono ${pnlCls}">
-          ${m.status === 'OPEN' ? '—' : escapeHtml(formatCurrency(m.netPnl, currency, true))}
-        </span>
-      </div>
-      <div class="calc-item">
-        <span class="calc-label">ROI %</span>
-        <span class="calc-val mono ${pnlCls}">
-          ${m.status === 'OPEN' ? '—' : `${m.roiPct >= 0 ? '+' : ''}${formatNumber(m.roiPct, 2)}%`}
-        </span>
-      </div>
-      <div class="calc-item">
-        <span class="calc-label">Est. Margin</span>
-        <span class="calc-val mono">${escapeHtml(formatCurrency(m.marginUsed, currency))}</span>
-      </div>
-      <div class="calc-item">
-        <span class="calc-label">Total Fees</span>
-        <span class="calc-val mono">${escapeHtml(formatCurrency(m.totalFees, currency))}</span>
-      </div>
-      <div class="calc-item">
-        <span class="calc-label">Planned R:R</span>
-        <span class="calc-val mono">${m.plannedRR ? `1 : ${formatNumber(m.plannedRR, 2)}` : '—'}</span>
-      </div>
-      <div class="calc-item">
-        <span class="calc-label">Realized R</span>
-        <span class="calc-val mono ${pnlCls}">
-          ${m.realizedR !== null ? `${m.realizedR >= 0 ? '+' : ''}${formatNumber(m.realizedR, 2)}R` : '—'}
-        </span>
-      </div>
-    `;
+    const items = [
+      `
+        <div class="calc-item">
+          <span class="calc-label">Avg Entry</span>
+          <span class="calc-val mono">${m.avgEntry ? formatNumber(m.avgEntry, 4) : '—'}</span>
+        </div>
+      `,
+      `
+        <div class="calc-item">
+          <span class="calc-label">Avg Exit</span>
+          <span class="calc-val mono">${m.avgExit ? formatNumber(m.avgExit, 4) : '—'}</span>
+        </div>
+      `,
+      `
+        <div class="calc-item">
+          <span class="calc-label">Net P&amp;L</span>
+          <span class="calc-val mono ${pnlCls}">
+            ${m.status === 'OPEN' ? '—' : escapeHtml(formatCurrency(m.netPnl, currency, true))}
+          </span>
+        </div>
+      `,
+      `
+        <div class="calc-item">
+          <span class="calc-label">ROI %</span>
+          <span class="calc-val mono ${pnlCls}">
+            ${m.status === 'OPEN' ? '—' : `${m.roiPct >= 0 ? '+' : ''}${formatNumber(m.roiPct, 2)}%`}
+          </span>
+        </div>
+      `,
+      `
+        <div class="calc-item">
+          <span class="calc-label">Est. Margin</span>
+          <span class="calc-val mono">${escapeHtml(formatCurrency(m.marginUsed, currency))}</span>
+        </div>
+      `,
+      `
+        <div class="calc-item">
+          <span class="calc-label">Total Fees</span>
+          <span class="calc-val mono">${escapeHtml(formatCurrency(m.totalFees, currency))}</span>
+        </div>
+      `
+    ];
+
+    if (payload.stopLoss || m.plannedRR !== null || m.realizedR !== null) {
+      items.push(
+        `
+          <div class="calc-item">
+            <span class="calc-label">Planned R:R</span>
+            <span class="calc-val mono">${m.plannedRR ? `1 : ${formatNumber(m.plannedRR, 2)}` : '—'}</span>
+          </div>
+        `,
+        `
+          <div class="calc-item">
+            <span class="calc-label">Realized R</span>
+            <span class="calc-val mono ${pnlCls}">
+              ${m.realizedR !== null ? `${m.realizedR >= 0 ? '+' : ''}${formatNumber(m.realizedR, 2)}R` : '—'}
+            </span>
+          </div>
+        `
+      );
+    }
+
+    grid.innerHTML = items.join('');
   }
 
   function renderLegs(type) {
@@ -1104,12 +1176,19 @@ export function openTradeDetailModal(trade) {
 
   const m = calculateTradeMetrics(trade);
   const currency = state.profile.currency || 'USD';
-  const isPreview = String(trade.id || '').startsWith('preview-') || !state.user;
+  const idStr = String(trade.id || '');
+  const isReadOnly =
+    isDevDataActive() ||
+    idStr.startsWith('dev-') ||
+    idStr.startsWith('preview-') ||
+    !state.user;
+
   const sideCls = trade.side === 'SHORT' ? 'badge-short' : 'badge-long';
   const statusCls =
     m.status === 'OPEN' ? 'badge-open' : m.status === 'PARTIAL' ? 'badge-partial' : 'badge-closed';
   const pnlCls = m.netPnl > 0 ? 'text-profit' : m.netPnl < 0 ? 'text-loss' : '';
   const strat = getStrategyById(trade.strategyId);
+  const hasRiskFields = Boolean(trade.stopLoss || trade.takeProfit || m.realizedR !== null);
 
   root.innerHTML = `
     <div class="modal-overlay" id="detail-overlay">
@@ -1159,12 +1238,6 @@ export function openTradeDetailModal(trade) {
                 <span class="calc-val mono">${escapeHtml(formatCurrency(m.totalFees, currency))}</span>
               </div>
               <div class="calc-item">
-                <span class="calc-label">Realized R</span>
-                <span class="calc-val mono ${pnlCls}">
-                  ${m.realizedR !== null ? `${m.realizedR >= 0 ? '+' : ''}${formatNumber(m.realizedR, 2)}R` : '—'}
-                </span>
-              </div>
-              <div class="calc-item">
                 <span class="calc-label">Avg Entry</span>
                 <span class="calc-val mono">${formatNumber(m.avgEntry, 4)}</span>
               </div>
@@ -1172,14 +1245,26 @@ export function openTradeDetailModal(trade) {
                 <span class="calc-label">Avg Exit</span>
                 <span class="calc-val mono">${m.totalExitQty > 0 ? formatNumber(m.avgExit, 4) : '—'}</span>
               </div>
-              <div class="calc-item">
-                <span class="calc-label">Stop Loss</span>
-                <span class="calc-val mono">${trade.stopLoss ? formatNumber(trade.stopLoss, 4) : '—'}</span>
-              </div>
-              <div class="calc-item">
-                <span class="calc-label">Take Profit</span>
-                <span class="calc-val mono">${trade.takeProfit ? formatNumber(trade.takeProfit, 4) : '—'}</span>
-              </div>
+              ${
+                hasRiskFields
+                  ? `
+                <div class="calc-item">
+                  <span class="calc-label">Realized R</span>
+                  <span class="calc-val mono ${pnlCls}">
+                    ${m.realizedR !== null ? `${m.realizedR >= 0 ? '+' : ''}${formatNumber(m.realizedR, 2)}R` : '—'}
+                  </span>
+                </div>
+                <div class="calc-item">
+                  <span class="calc-label">Stop Loss</span>
+                  <span class="calc-val mono">${trade.stopLoss ? formatNumber(trade.stopLoss, 4) : '—'}</span>
+                </div>
+                <div class="calc-item">
+                  <span class="calc-label">Take Profit</span>
+                  <span class="calc-val mono">${trade.takeProfit ? formatNumber(trade.takeProfit, 4) : '—'}</span>
+                </div>
+              `
+                  : ''
+              }
             </div>
           </div>
 
@@ -1309,12 +1394,12 @@ export function openTradeDetailModal(trade) {
 
         <div class="modal-footer">
           ${
-            !isPreview
+            !isReadOnly
               ? `
             <button class="btn btn-danger" id="detail-delete-btn" style="margin-right:auto;">Delete</button>
             <button class="btn btn-secondary" id="detail-edit-btn">Edit Trade</button>
           `
-              : `<span class="text-muted" style="margin-right:auto;font-size:12px;">Sample trade (read-only)</span>`
+              : `<span class="text-muted" style="margin-right:auto;font-size:12px;">${isDevDataActive() ? 'Dev test trade (read-only)' : 'Sample trade (read-only)'}</span>`
           }
           <button class="btn btn-ghost" id="detail-ok-btn">Close</button>
         </div>
