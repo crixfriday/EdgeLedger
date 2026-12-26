@@ -94,7 +94,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 8px;
+  padding: 3px 9px;
   border-radius: 999px;
   font-size: 11px;
   font-weight: 500;
@@ -133,7 +133,8 @@
 }
 
 .badge-closed {
-  background: var(--bg-elevated);
+  background: var(--bg-hover);
+  border: 1px solid var(--border-default);
   color: var(--text-secondary);
 }
 
@@ -224,17 +225,46 @@
   color: var(--text-secondary);
 }
 
-/* Sharp Fintech Charts (no stretched SVG text) */
-.chart-stat-pill {
+/* Interactive Fintech Charts */
+.ichart {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ichart-readout {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ichart-readout-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ichart-big-val {
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.ichart-delta-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-default);
-  font-size: 13px;
-  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.ichart-readout-sub {
+  font-size: 12px;
+  color: var(--text-muted);
+  min-height: 18px;
 }
 
 .chart-frame {
@@ -248,34 +278,123 @@
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 6px 0;
+  padding: 8px 0;
   font-size: 11px;
   color: var(--text-muted);
   text-align: right;
   user-select: none;
 }
 
-.chart-wrap {
+.ichart-plot-col {
+  min-width: 0;
+}
+
+.ichart-canvas {
   width: 100%;
   height: 210px;
   position: relative;
+  touch-action: none;
+  user-select: none;
+  cursor: crosshair;
 }
 
-.chart-wrap svg {
+.ichart-canvas svg {
   width: 100%;
   height: 100%;
   display: block;
+}
+
+.ichart-crosshair-v {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  border-left: 1px dashed rgba(161, 161, 170, 0.55);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.ichart-crosshair-h {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1px;
+  border-top: 1px dashed rgba(161, 161, 170, 0.25);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.ichart-dot {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid var(--bg-surface);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.ichart-tip {
+  position: absolute;
+  top: 6px;
+  transform: translateX(-50%);
+  background: rgba(24, 24, 28, 0.94);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 5px 9px;
+  pointer-events: none;
+  opacity: 0;
+  white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  transition: opacity 0.12s ease;
+  z-index: 4;
+}
+
+.ichart-tip.align-left {
+  transform: translateX(0);
+}
+
+.ichart-tip.align-right {
+  transform: translateX(-100%);
+}
+
+.ichart-tip-top {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.ichart-tip-val {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ichart-crosshair-v.active,
+.ichart-crosshair-h.active,
+.ichart-dot.active,
+.ichart-tip.active {
+  opacity: 1;
 }
 
 .chart-x-axis {
   display: flex;
   justify-content: space-between;
   margin-top: 8px;
-  padding-left: 4px;
+  padding-left: 2px;
   font-size: 11px;
   color: var(--text-muted);
 }
 
+.ichart-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  text-align: right;
+}
+
+/* Breakdown List */
 .breakdown-list {
   display: flex;
   flex-direction: column;
@@ -400,7 +519,7 @@
   resize: vertical;
 }
 
-/* Data Tables */
+/* Data Tables (Fixed Header & Number Alignment) */
 .table-wrap {
   width: 100%;
   overflow-x: auto;
@@ -428,6 +547,30 @@
   padding: 12px 14px;
   border-bottom: 1px solid var(--border-subtle);
   white-space: nowrap;
+  vertical-align: middle;
+}
+
+.data-table th.num,
+.data-table td.num,
+.num {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.data-table th.center,
+.data-table td.center {
+  text-align: center;
+}
+
+.leg-table {
+  table-layout: fixed;
+}
+
+.leg-table th:first-child,
+.leg-table td:first-child {
+  width: 44px;
+  text-align: center;
 }
 
 .data-table tbody tr {
@@ -446,13 +589,7 @@
   border-bottom: none;
 }
 
-.num {
-  text-align: right;
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-}
-
-/* Mobile Trade & Analytics Cards */
+/* Mobile Trade Cards */
 .mobile-cards {
   display: none;
   flex-direction: column;
@@ -553,7 +690,7 @@
   gap: 10px;
 }
 
-/* Trade Legs & Live Calculator */
+/* Trade Legs & Live Calculator (Clean Mobile Alignment) */
 .leg-section {
   display: flex;
   flex-direction: column;
@@ -568,15 +705,38 @@
 
 .leg-row {
   display: grid;
-  grid-template-columns: 1fr 1fr 1fr auto;
+  grid-template-columns: 1fr 1fr 0.85fr 34px;
   gap: 8px;
-  align-items: center;
+  align-items: end;
 }
 
-@media (max-width: 600px) {
-  .leg-row {
-    grid-template-columns: 1fr 1fr;
-  }
+.leg-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.leg-mini-label {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.leg-del-btn {
+  height: 36px;
+  width: 34px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.leg-del-btn:hover {
+  border-color: rgba(239, 68, 68, 0.35);
+  color: var(--loss);
 }
 
 .calc-panel {
@@ -984,14 +1144,31 @@
   color: var(--text-secondary);
 }
 
-/* Phase 4 — Upgraded Analytics, Bar Chart, Customize & Dev Mode */
+/* Phase 4 — Upgraded Analytics, Interactive Bar Chart, Customize & Dev Mode */
 .kpi-grid-auto {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
   gap: 14px;
 }
 
-/* Crisp HTML Bar Chart (no stretched SVG labels) */
+.ibar-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ibar-readout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
 .bar-chart-scroll {
   overflow-x: auto;
   padding-bottom: 6px;
@@ -1000,18 +1177,28 @@
 .bar-chart-stage {
   display: flex;
   align-items: stretch;
-  gap: 8px;
+  gap: 6px;
   min-height: 196px;
   padding: 8px 4px 4px;
 }
 
 .bar-col {
-  flex: 1 0 46px;
-  max-width: 72px;
+  flex: 1 0 48px;
+  max-width: 74px;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 6px;
+  padding: 6px 4px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  transition: background var(--transition), border-color var(--transition);
+}
+
+.bar-col:hover,
+.bar-col.active {
+  background: var(--bg-elevated);
+  border-color: var(--border-default);
 }
 
 .bar-val-tag {
@@ -1023,7 +1210,7 @@
 
 .bar-plot {
   width: 100%;
-  height: 132px;
+  height: 128px;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -1061,9 +1248,8 @@
   border-radius: 1px 1px 4px 4px;
 }
 
-.bar-col:hover .bar-pillar {
-  opacity: 0.85;
-  transform: scaleY(1.03);
+.bar-col.active .bar-pillar {
+  transform: scaleX(1.08);
 }
 
 .bar-date-label {
@@ -1086,7 +1272,7 @@
   text-transform: uppercase;
   padding: 2px 6px;
   border-radius: 4px;
-  background: var(--bg-elevated);
+  background: var(--bg-app);
   border: 1px solid var(--border-subtle);
   color: var(--text-muted);
 }
