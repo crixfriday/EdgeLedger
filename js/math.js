@@ -329,3 +329,262 @@ export function calculateStrategyStats(strategy, trades) {
     linkedTrades: linked
   };
 }
+
+function getTradingSession(dateObj) {
+  const h = dateObj.getUTCHours();
+  if (h >= 0 && h < 8) return { key: 'Asian', sub: '00:00–08:00 UTC' };
+  if (h >= 8 && h < 13) return { key: 'London', sub: '08:00–13:00 UTC' };
+  if (h >= 13 && h < 21) return { key: 'New York', sub: '13:00–21:00 UTC' };
+  return { key: 'After-Hours', sub: '21:00–00:00 UTC' };
+}
+
+function getLocalDateKey(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function getWeekStartKey(d) {
+  const copy = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const day = copy.getDay();
+  const diff = day === 0 ? -6 : 1 - day;
+  copy.setDate(copy.getDate() + diff);
+  return {
+    key: getLocalDateKey(copy),
+    label: `Wk ${copy.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`
+  };
+}
+
+function getMonthKey(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  return {
+    key: `${y}-${m}`,
+    label: d.toLocaleDateString('en-US', { month: 'short', year: 'numeric' })
+  };
+}
+
+function finalizeGroupMap(map, sortByKey = false) {
+  const arr = Array.from(map.values()).map((g) => {
+    const winRate = g.trades > 0 ? (g.wins / g.trades) * 100 : 0;
+    const profitFactor =
+      g.grossLosses > 0 ? g.grossWins / g.grossLosses : g.grossWins > 0 ? Infinity : 0;
+    const avgR = g.rCount > 0 ? g.rSum / g.rCount : null;
+    return {
+      ...g,
+      winRate,
+      profitFactor,
+      avgR
+    };
+  });
+
+  if (sortByKey) {
+    arr.sort((a, b) => a.key.localeCompare(b.key));
+  } else {
+    arr.sort((a, b) => b.netPnl - a.netPnl);
+  }
+  return arr;
+}
+
+export function calculateAnalytics(trades, strategies = [], filters = {}) {
+  const { timeframe = 'ALL', market = 'ALL', strategyId = 'ALL' } = filters;
+  const now = Date.now();
+  const startOfYear = new Date(new Date().getFullYear(), 0, 1).getTime();
+  const dayMs = 86400000;
+
+  const stratMap = new Map(strategies.map((s) => [s.id, s]));
+
+  const filtered = trades.filter((t) => {
+    if (market !== 'ALL' && t.market !== market) return false;
+    if (strategyId === 'NONE' && t.strategyId) return false;
+    if (strategyId !== 'ALL' && strategyId !== 'NONE' && t.strategyId !== strategyId) {
+      return false;
+    }
+    if (timeframe !== 'ALL') {
+      const ts = new Date(t.openedAt || t.createdAt || now).getTime();
+      if (!Number.isNaN(ts)) {
+        if (timeframe === '30D' && now - ts > 30 * dayMs) return false;
+        if (timeframe === '90D' && now - ts > 90 * dayMs) return false;
+        if (timeframe === 'YTD' && ts < startOfYear) return false;
+      }
+    }
+    return true;
+  });
+
+  const enriched = filtered
+    .map((t) => ({ ...t, metrics: calculateTradeMetrics(t) }))
+    .sort((a, b) => new Date(a.openedAt || 0) - new Date(b.openedAt || 0));
+
+  let totalNetPnl = 0;
+  let totalFees = 0;
+  let realizedCount = 0;
+  let openCount = 0;
+  let wins = 0;
+  let losses = 0;
+  let breakevens = 0;
+  let grossWins = 0;
+  let grossLosses = 0;
+  let rSum = 0;
+  let rCount = 0;
+
+  let runningEquity = 0;
+  let peakEquity = 0;
+  let maxDrawdown = 0;
+  let maxDrawdownPct = null;
+
+  const equityPoints = [{ label: 'Start', value: 0 }];
+  const drawdownPoints = [{ label: 'Start', value: 0 }];
+
+  const dailyMap = new Map();
+  const weeklyMap = new Map();
+  const monthlyMap = new Map();
+  const byStrategyMap = new Map();
+  const byAssetMap = new Map();
+  const bySessionMap = new Map();
+
+  function addToBucket(map, key, label, m, extra = {}) {
+    if (!map.has(key)) {
+      map.set(key, {
+        key,
+        label,
+        sub: extra.sub || '',
+        color: extra.color || '',
+        trades: 0,
+        wins: 0,
+        losses: 0,
+        netPnl: 0,
+        grossWins: 0,
+        grossLosses: 0,
+        rSum: 0,
+        rCount: 0
+      });
+    }
+    const b = map.get(key);
+    b.trades += 1;
+    b.netPnl += m.netPnl;
+    if (m.netPnl > 0) {
+      b.wins += 1;
+      b.grossWins += m.netPnl;
+    } else if (m.netPnl < 0) {
+      b.losses += 1;
+      b.grossLosses += Math.abs(m.netPnl);
+    }
+    if (m.realizedR !== null) {
+      b.rSum += m.realizedR;
+      b.rCount += 1;
+    }
+  }
+
+  for (const t of enriched) {
+    const m = t.metrics;
+    totalFees += m.totalFees;
+
+    if (m.status === 'OPEN') {
+      openCount += 1;
+      continue;
+    }
+
+    realizedCount += 1;
+    totalNetPnl += m.netPnl;
+
+    if (m.netPnl > 0) {
+      wins += 1;
+      grossWins += m.netPnl;
+    } else if (m.netPnl < 0) {
+      losses += 1;
+      grossLosses += Math.abs(m.netPnl);
+    } else {
+      breakevens += 1;
+    }
+
+    if (m.realizedR !== null) {
+      rSum += m.realizedR;
+      rCount += 1;
+    }
+
+    runningEquity += m.netPnl;
+    if (runningEquity > peakEquity) peakEquity = runningEquity;
+    const dd = runningEquity - peakEquity;
+    if (Math.abs(dd) > maxDrawdown) {
+      maxDrawdown = Math.abs(dd);
+      if (peakEquity > 0) {
+        maxDrawdownPct = (maxDrawdown / peakEquity) * 100;
+      }
+    }
+
+    const labelDate = formatShortDate(t.openedAt);
+    equityPoints.push({ label: labelDate, value: runningEquity, symbol: t.symbol });
+    drawdownPoints.push({ label: labelDate, value: dd, symbol: t.symbol });
+
+    const d = new Date(t.openedAt || Date.now());
+    if (!Number.isNaN(d.getTime())) {
+      const dKey = getLocalDateKey(d);
+      addToBucket(dailyMap, dKey, formatShortDate(d), m);
+
+      const wk = getWeekStartKey(d);
+      addToBucket(weeklyMap, wk.key, wk.label, m);
+
+      const mo = getMonthKey(d);
+      addToBucket(monthlyMap, mo.key, mo.label, m);
+
+      const sess = getTradingSession(d);
+      addToBucket(bySessionMap, sess.key, sess.key, m, { sub: sess.sub });
+    }
+
+    const strat = t.strategyId ? stratMap.get(t.strategyId) : null;
+    const sKey = strat ? strat.id : t.strategyName || '__none__';
+    const sLabel = strat ? strat.name : t.strategyName || 'No Strategy';
+    addToBucket(byStrategyMap, sKey, sLabel, m, {
+      color: strat?.color || '#71717a',
+      sub: strat?.status || ''
+    });
+
+    const aKey = (t.symbol || 'UNKNOWN').toUpperCase();
+    addToBucket(byAssetMap, aKey, aKey, m, { sub: t.market || 'Other' });
+  }
+
+  const winRate = realizedCount > 0 ? (wins / realizedCount) * 100 : 0;
+  const profitFactor =
+    grossLosses > 0 ? grossWins / grossLosses : grossWins > 0 ? Infinity : 0;
+  const avgWin = wins > 0 ? grossWins / wins : 0;
+  const avgLoss = losses > 0 ? grossLosses / losses : 0;
+  const payoffRatio = avgLoss > 0 ? avgWin / avgLoss : avgWin > 0 ? Infinity : 0;
+  const avgR = rCount > 0 ? rSum / rCount : null;
+  const expectancy =
+    realizedCount > 0
+      ? (winRate / 100) * avgWin - ((100 - winRate) / 100) * avgLoss
+      : 0;
+
+  return {
+    totalTrades: enriched.length,
+    realizedCount,
+    openCount,
+    wins,
+    losses,
+    breakevens,
+    totalNetPnl,
+    totalFees,
+    winRate,
+    profitFactor,
+    avgWin,
+    avgLoss,
+    payoffRatio,
+    avgR,
+    expectancy,
+    maxDrawdown,
+    maxDrawdownPct,
+    equityPoints,
+    drawdownPoints,
+    reports: {
+      daily: finalizeGroupMap(dailyMap, true),
+      weekly: finalizeGroupMap(weeklyMap, true),
+      monthly: finalizeGroupMap(monthlyMap, true)
+    },
+    breakdowns: {
+      strategy: finalizeGroupMap(byStrategyMap, false),
+      asset: finalizeGroupMap(byAssetMap, false),
+      session: finalizeGroupMap(bySessionMap, false)
+    }
+  };
+}
