@@ -23,6 +23,7 @@ import {
   closeModal
 } from './ui-journal.js';
 import { renderStrategies } from './ui-strategies.js';
+import { renderAnalytics } from './ui-analytics.js';
 
 const ROUTE_TITLES = {
   dashboard: 'Dashboard',
@@ -244,6 +245,8 @@ function renderActiveView() {
       onLogTradeWithStrategy: (strategyId) => openTradeModal(null, strategyId),
       onInspectTrade: (trade) => openTradeDetailModal(trade)
     });
+  } else if (state.route === 'analytics') {
+    renderAnalytics(view, { onOpenAuth: openAuthModal });
   } else if (state.route === 'accounts') {
     renderArchitecture(view);
   } else if (state.route === 'settings') {
