@@ -10,6 +10,7 @@ import {
   state,
   setState,
   getActiveTrades,
+  getStartingBalance,
   isDevDataActive,
   applyViewPreset,
   updatePreferences,
@@ -25,7 +26,8 @@ export function renderDashboard(container, { onInspectTrade, onOpenAuth, onOpenD
   const prefs = state.preferences;
   const devActive = isDevDataActive();
   const currency = state.profile.currency || 'USD';
-  const stats = calculateDashboardStats(trades, state.timeframe);
+  const startingBalance = getStartingBalance();
+  const stats = calculateDashboardStats(trades, state.timeframe, startingBalance);
 
   const showPF = Boolean(prefs.showProfitFactor);
   const showBars = Boolean(prefs.showBars);
@@ -42,6 +44,11 @@ export function renderDashboard(container, { onInspectTrade, onOpenAuth, onOpenD
       : '0.00';
   const avgRDisplay =
     stats.avgR !== null ? `${stats.avgR >= 0 ? '+' : ''}${formatNumber(stats.avgR, 2)}R` : '—';
+
+  const returnText =
+    stats.returnPct !== null
+      ? `${stats.returnPct >= 0 ? '+' : ''}${formatNumber(stats.returnPct, 2)}% on ${formatCurrency(startingBalance, currency)}`
+      : `Fees: ${formatCurrency(stats.totalFees, currency)}`;
 
   container.innerHTML = `
     ${
@@ -83,8 +90,20 @@ export function renderDashboard(container, { onInspectTrade, onOpenAuth, onOpenD
       <div class="kpi-card">
         <span class="kpi-label">Net P&amp;L (${escapeHtml(state.timeframe)})</span>
         <span class="kpi-value mono ${pnlClass}">${escapeHtml(formatCurrency(stats.netPnl, currency, true))}</span>
-        <span class="kpi-sub mono">Fees: ${escapeHtml(formatCurrency(stats.totalFees, currency))}</span>
+        <span class="kpi-sub mono">${escapeHtml(returnText)}</span>
       </div>
+
+      ${
+        startingBalance > 0
+          ? `
+        <div class="kpi-card">
+          <span class="kpi-label">Account Equity</span>
+          <span class="kpi-value mono">${escapeHtml(formatCurrency(stats.currentBalance, currency))}</span>
+          <span class="kpi-sub mono">Fees: ${escapeHtml(formatCurrency(stats.totalFees, currency))}</span>
+        </div>
+      `
+          : ''
+      }
 
       <div class="kpi-card">
         <span class="kpi-label">Win Rate</span>
@@ -124,7 +143,7 @@ export function renderDashboard(container, { onInspectTrade, onOpenAuth, onOpenD
         <div class="card-header">
           <div>
             <div class="card-title">Equity Curve</div>
-            <div class="card-subtitle">Cumulative net P&amp;L over closed and partial exits</div>
+            <div class="card-subtitle">${startingBalance > 0 ? 'Account balance across closed trades' : 'Cumulative net P&L over closed and partial exits'}</div>
           </div>
           <div class="pill-group">
             ${['30D', '90D', 'YTD', 'ALL']
@@ -228,7 +247,7 @@ export function renderDashboard(container, { onInspectTrade, onOpenAuth, onOpenD
                       <td class="text-secondary">${escapeHtml(t.market)}</td>
                       <td><span class="badge ${sideCls}">${escapeHtml(t.side)}</span></td>
                       <td><span class="badge ${statusCls}">${escapeHtml(m.status)}</span></td>
-                      <td class="num">${formatNumber(m.avgEntry, 4)}</td>
+                      <td class="num">${m.entryMode === 'simple' ? 'Quick P&amp;L' : formatNumber(m.avgEntry, 4)}</td>
                       <td class="num ${netCls}">
                         ${m.status === 'OPEN' ? '—' : escapeHtml(formatCurrency(m.netPnl, currency, true))}
                       </td>
@@ -267,7 +286,7 @@ export function renderDashboard(container, { onInspectTrade, onOpenAuth, onOpenD
                   </div>
                   <div class="trade-card-bottom text-secondary" style="font-size:12px;">
                     <span>${escapeHtml(t.market)} &middot; ${escapeHtml(formatShortDate(t.openedAt))}</span>
-                    <span class="mono">Entry ${formatNumber(m.avgEntry, 4)}</span>
+                    <span class="mono">${m.entryMode === 'simple' ? 'Quick P&amp;L' : `Entry ${formatNumber(m.avgEntry, 4)}`}</span>
                   </div>
                 </div>
               `;
@@ -287,6 +306,7 @@ export function renderDashboard(container, { onInspectTrade, onOpenAuth, onOpenD
 
   mountInteractiveLineChart(container.querySelector('#dash-equity-chart'), {
     points: stats.equityPoints,
+    baseline: startingBalance,
     currency,
     mode: 'equity',
     emptyText: 'Close a trade to see your equity curve here.'
@@ -369,8 +389,8 @@ export function renderArchitecture(container) {
         </div>
         <div class="card-body">
           <div class="code-block">/artifacts/${escapeHtml(APP_ID)}/users/{uid}/
-├── profile/account      # Phase 1: displayName, currency
-├── trades/{tradeId}     # Phase 2: entries[], exits[], fees, notes, screenshots[]
+├── profile/account      # Phase 1: displayName, currency, startingBalance
+├── trades/{tradeId}     # Phase 2: entries[], exits[], multiplier, closedAt, notes
 ├── strategies/{id}      # Phase 3: rules[], checklist[], tags[]
 ├── psychology/{id}      # Phase 5: emotions, discipline, mistakes
 └── accounts/{id}        # Phase 6: multi-account & imports</div>
@@ -389,7 +409,7 @@ export function renderSettings(container, { onOpenAuth, onSignOut }) {
     <div class="grid-2">
       <div class="card">
         <div class="card-header">
-          <div class="card-title">Profile &amp; Preferences</div>
+          <div class="card-title">Profile &amp; Account Balance</div>
         </div>
         <div class="card-body">
           ${
@@ -407,16 +427,34 @@ export function renderSettings(container, { onOpenAuth, onSignOut }) {
                 />
               </div>
 
-              <div class="form-group">
-                <label class="form-label" for="set-currency">Base Currency</label>
-                <select id="set-currency" class="select">
-                  ${['USD', 'EUR', 'GBP', 'JPY', 'AUD', 'CAD']
-                    .map(
-                      (c) =>
-                        `<option value="${c}" ${state.profile.currency === c ? 'selected' : ''}>${c}</option>`
-                    )
-                    .join('')}
-                </select>
+              <div class="form-grid-2">
+                <div class="form-group">
+                  <label class="form-label" for="set-currency">Base Currency</label>
+                  <select id="set-currency" class="select">
+                    ${['USD', 'EUR', 'GBP', 'JPY', 'AUD', 'CAD']
+                      .map(
+                        (c) =>
+                          `<option value="${c}" ${state.profile.currency === c ? 'selected' : ''}>${c}</option>`
+                      )
+                      .join('')}
+                  </select>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label" for="set-balance">Starting Balance (Optional)</label>
+                  <input
+                    id="set-balance"
+                    class="input mono"
+                    type="number"
+                    min="0"
+                    step="any"
+                    placeholder="e.g. 10000"
+                    value="${escapeHtml(state.profile.startingBalance || '')}"
+                  />
+                </div>
+              </div>
+              <div class="text-muted" style="font-size:11px;margin-top:-6px;">
+                Adding your starting balance unlocks accurate % Return and % Max Drawdown on charts.
               </div>
 
               <div>
@@ -426,7 +464,7 @@ export function renderSettings(container, { onOpenAuth, onSignOut }) {
           `
               : `
             <div style="display:flex;flex-direction:column;gap:12px;">
-              <div class="text-secondary">Sign in to sync your display name and base currency to Firestore.</div>
+              <div class="text-secondary">Sign in to sync your display name, starting balance, and currency to Firestore.</div>
               <div>
                 <button id="settings-signin-btn" class="btn btn-primary">Sign In</button>
               </div>
@@ -559,12 +597,19 @@ export function renderSettings(container, { onOpenAuth, onSignOut }) {
       </div>
 
       <div class="card-body" style="display:flex;flex-direction:column;gap:14px;">
-        <div class="form-grid-3">
+        <div class="form-grid-2">
           <div class="form-group">
             <label class="form-label">Number of Trades (4–200)</label>
             <input id="dev-count" class="input mono" type="number" min="4" max="200" value="${escapeHtml(dev.tradeCount)}" />
           </div>
 
+          <div class="form-group">
+            <label class="form-label">Starting Balance</label>
+            <input id="dev-balance" class="input mono" type="number" min="0" step="any" value="${escapeHtml(dev.startingBalance ?? 10000)}" />
+          </div>
+        </div>
+
+        <div class="form-grid-2">
           <div class="form-group">
             <label class="form-label">Target Win Rate (%)</label>
             <input id="dev-wr" class="input mono" type="number" min="10" max="95" value="${escapeHtml(dev.winRate)}" />
@@ -609,9 +654,10 @@ export function renderSettings(container, { onOpenAuth, onSignOut }) {
     e.preventDefault();
     const displayName = container.querySelector('#set-name').value;
     const currency = container.querySelector('#set-currency').value;
+    const startingBalance = Math.max(0, Number(container.querySelector('#set-balance').value) || 0);
 
     try {
-      await saveUserProfile(state.user.uid, { displayName, currency });
+      await saveUserProfile(state.user.uid, { displayName, currency, startingBalance });
       showToast('Settings saved', 'success');
     } catch (err) {
       showToast(err.message || 'Failed to save settings', 'error');
@@ -650,6 +696,7 @@ export function renderSettings(container, { onOpenAuth, onSignOut }) {
     return {
       enabled: container.querySelector('#dev-enable').checked,
       tradeCount: Math.max(4, Math.min(200, Number(container.querySelector('#dev-count').value) || 36)),
+      startingBalance: Math.max(0, Number(container.querySelector('#dev-balance').value) || 0),
       winRate: Math.max(10, Math.min(95, Number(container.querySelector('#dev-wr').value) || 58)),
       daysSpan: Math.max(7, Math.min(365, Number(container.querySelector('#dev-days').value) || 75)),
       includeStrategies: container.querySelector('#dev-strats').checked,
