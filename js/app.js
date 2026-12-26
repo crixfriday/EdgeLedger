@@ -44,11 +44,18 @@ const ROUTE_TITLES = {
   settings: 'Settings'
 };
 
+const MORE_ROUTES = new Set(['psychology', 'accounts', 'settings']);
+
 let unsubUserData = null;
 
 function closeMobileSidebar() {
   document.getElementById('sidebar')?.classList.remove('open');
   document.getElementById('mobile-backdrop')?.classList.remove('open');
+}
+
+function toggleMobileSidebar() {
+  document.getElementById('sidebar')?.classList.toggle('open');
+  document.getElementById('mobile-backdrop')?.classList.toggle('open');
 }
 
 function openDevModal() {
@@ -78,12 +85,19 @@ function openDevModal() {
             </span>
           </label>
 
-          <div class="form-grid-3">
+          <div class="form-grid-2">
             <div class="form-group">
               <label class="form-label">Trades (4–200)</label>
               <input id="dm-count" class="input mono" type="number" min="4" max="200" value="${escapeHtml(dev.tradeCount)}" />
             </div>
 
+            <div class="form-group">
+              <label class="form-label">Starting Balance</label>
+              <input id="dm-balance" class="input mono" type="number" min="0" step="any" value="${escapeHtml(dev.startingBalance ?? 10000)}" />
+            </div>
+          </div>
+
+          <div class="form-grid-2">
             <div class="form-group">
               <label class="form-label">Win Rate (%)</label>
               <input id="dm-wr" class="input mono" type="number" min="10" max="95" value="${escapeHtml(dev.winRate)}" />
@@ -133,6 +147,7 @@ function openDevModal() {
     return {
       enabled: root.querySelector('#dm-enabled').checked,
       tradeCount: Math.max(4, Math.min(200, Number(root.querySelector('#dm-count').value) || 36)),
+      startingBalance: Math.max(0, Number(root.querySelector('#dm-balance').value) || 0),
       winRate: Math.max(10, Math.min(95, Number(root.querySelector('#dm-wr').value) || 58)),
       daysSpan: Math.max(7, Math.min(365, Number(root.querySelector('#dm-days').value) || 75)),
       includeStrategies: root.querySelector('#dm-strats').checked,
@@ -320,6 +335,15 @@ function renderShell() {
     btn.classList.toggle('active', btn.dataset.route === state.route);
   });
 
+  document.querySelectorAll('.bottom-nav-item[data-route]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.route === state.route);
+  });
+
+  const moreBtn = document.getElementById('bnav-more');
+  if (moreBtn) {
+    moreBtn.classList.toggle('active', MORE_ROUTES.has(state.route));
+  }
+
   if (userHost) {
     if (state.user) {
       const label = state.profile.displayName || state.user.displayName || state.user.email || 'Guest Trader';
@@ -397,15 +421,21 @@ function bindGlobalEvents() {
     });
   });
 
+  document.querySelectorAll('.bottom-nav-item[data-route]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      setRoute(btn.dataset.route);
+      closeMobileSidebar();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  });
+
+  document.getElementById('bnav-more')?.addEventListener('click', toggleMobileSidebar);
+
   document.getElementById('sidebar-toggle')?.addEventListener('click', () => {
     document.querySelector('.app-shell')?.classList.toggle('sidebar-collapsed');
   });
 
-  document.getElementById('mobile-menu-btn')?.addEventListener('click', () => {
-    document.getElementById('sidebar')?.classList.toggle('open');
-    document.getElementById('mobile-backdrop')?.classList.toggle('open');
-  });
-
+  document.getElementById('mobile-menu-btn')?.addEventListener('click', toggleMobileSidebar);
   document.getElementById('mobile-backdrop')?.addEventListener('click', closeMobileSidebar);
 
   document.getElementById('mode-badge')?.addEventListener('click', openDevModal);
@@ -454,7 +484,7 @@ function bootstrap() {
       setState({
         user: null,
         authReady: true,
-        profile: { displayName: '', currency: 'USD' },
+        profile: { displayName: '', currency: 'USD', startingBalance: 0 },
         trades: [],
         strategies: []
       });
