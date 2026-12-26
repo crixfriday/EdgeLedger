@@ -21,6 +21,7 @@ export function mountInteractiveLineChart(container, options) {
 
   const {
     points = [],
+    baseline = 0,
     currency = 'USD',
     mode = 'equity', // 'equity' | 'drawdown'
     emptyText = 'Close a trade to see your chart here.'
@@ -40,16 +41,18 @@ export function mountInteractiveLineChart(container, options) {
   const padY = 16;
   const plotH = height - padY * 2;
   const isDD = mode === 'drawdown';
+  const baseVal = isDD ? 0 : Math.max(0, Number(baseline) || 0);
+  const hasStartBal = !isDD && baseVal > 0;
 
   const values = points.map((p) => Number(p.value) || 0);
-  const minVal = isDD ? Math.min(...values, 0) : Math.min(...values, 0);
-  const maxVal = isDD ? 0 : Math.max(...values, 0);
+  const minVal = isDD ? Math.min(...values, 0) : Math.min(...values, baseVal);
+  const maxVal = isDD ? 0 : Math.max(...values, baseVal);
   const range = maxVal - minVal || 1;
   const midVal = (maxVal + minVal) / 2;
 
   const coords = points.map((p, i) => {
     const val = Number(p.value) || 0;
-    const prevVal = i > 0 ? Number(points[i - 1].value) || 0 : 0;
+    const prevVal = i > 0 ? Number(points[i - 1].value) || 0 : baseVal;
     const xRatio = i / (points.length - 1);
     const x = xRatio * width;
     const y = isDD
@@ -73,16 +76,18 @@ export function mountInteractiveLineChart(container, options) {
 
   const baseLineY = isDD
     ? padY
-    : height - padY - ((0 - minVal) / range) * plotH;
+    : height - padY - ((baseVal - minVal) / range) * plotH;
 
   const areaPath = `${linePath} L ${width} ${baseLineY.toFixed(1)} L 0 ${baseLineY.toFixed(1)} Z`;
 
   const last = coords[coords.length - 1];
+  const netChange = last.value - baseVal;
+  const netPct = hasStartBal ? (netChange / baseVal) * 100 : null;
   const worstDD = Math.abs(minVal);
   const gradId = `ichGrad_${mode}_${Math.random().toString(36).slice(2, 8)}`;
   const strokeColor = isDD
     ? '#ef4444'
-    : last.value >= 0
+    : netChange >= 0
     ? '#10b981'
     : '#ef4444';
 
@@ -92,20 +97,32 @@ export function mountInteractiveLineChart(container, options) {
     ? worstDD > 0
       ? `-${formatCurrency(worstDD, currency)}`
       : formatCurrency(0, currency)
+    : hasStartBal
+    ? formatCurrency(last.value, currency)
     : formatCurrency(last.value, currency, true);
 
   const defaultMainCls = isDD
     ? worstDD > 0
       ? 'text-loss'
       : ''
+    : hasStartBal
+    ? ''
     : last.value > 0
     ? 'text-profit'
     : last.value < 0
     ? 'text-loss'
     : '';
 
+  const defaultDeltaText = hasStartBal
+    ? `${formatCurrency(netChange, currency, true)} (${netPct >= 0 ? '+' : ''}${formatNumber(netPct, 2)}%)`
+    : '';
+
+  const defaultDeltaCls = netChange > 0 ? 'badge-long' : netChange < 0 ? 'badge-short' : 'badge-muted';
+
   const defaultMeta = isDD
     ? `Peak drawdown across ${points.length - 1} closed trades`
+    : hasStartBal
+    ? `Started at ${formatCurrency(baseVal, currency)} · ${points.length - 1} closed trades`
     : `Cumulative net P&L (${points.length - 1} closed trades)`;
 
   container.innerHTML = `
@@ -113,16 +130,16 @@ export function mountInteractiveLineChart(container, options) {
       <div class="ichart-readout">
         <div class="ichart-readout-left">
           <span class="ichart-big-val mono ${defaultMainCls}" data-role="val">${escapeHtml(defaultMainVal)}</span>
-          <span class="ichart-delta-pill mono" data-role="delta" style="display:none;"></span>
+          <span class="ichart-delta-pill mono ${defaultDeltaCls}" data-role="delta" style="display:${hasStartBal ? 'inline-flex' : 'none'};">${escapeHtml(defaultDeltaText)}</span>
         </div>
         <div class="ichart-readout-sub" data-role="meta">${escapeHtml(defaultMeta)}</div>
       </div>
 
       <div class="chart-frame">
         <div class="chart-y-axis mono">
-          <span>${escapeHtml(isDD ? formatCompactMoney(0, currency) : formatCompactMoney(maxVal, currency, true))}</span>
-          <span>${escapeHtml(isDD ? formatCompactMoney(-worstDD / 2, currency) : formatCompactMoney(midVal, currency, true))}</span>
-          <span>${escapeHtml(isDD ? formatCompactMoney(-worstDD, currency) : formatCompactMoney(minVal, currency, true))}</span>
+          <span>${escapeHtml(isDD ? formatCompactMoney(0, currency) : formatCompactMoney(maxVal, currency, !hasStartBal))}</span>
+          <span>${escapeHtml(isDD ? formatCompactMoney(-worstDD / 2, currency) : formatCompactMoney(midVal, currency, !hasStartBal))}</span>
+          <span>${escapeHtml(isDD ? formatCompactMoney(-worstDD, currency) : formatCompactMoney(minVal, currency, !hasStartBal))}</span>
         </div>
 
         <div class="ichart-plot-col">
@@ -179,9 +196,10 @@ export function mountInteractiveLineChart(container, options) {
 
   function showPoint(idx) {
     const pt = coords[Math.max(0, Math.min(coords.length - 1, idx))];
+    const ptNet = pt.value - baseVal;
     const ptColor = isDD
       ? '#ef4444'
-      : pt.value >= 0
+      : ptNet >= 0
       ? '#10b981'
       : '#ef4444';
 
@@ -201,11 +219,23 @@ export function mountInteractiveLineChart(container, options) {
       ? pt.value < 0
         ? formatCurrency(pt.value, currency)
         : formatCurrency(0, currency)
+      : hasStartBal
+      ? formatCurrency(pt.value, currency)
       : formatCurrency(pt.value, currency, true);
 
     valEl.textContent = formattedVal;
     valEl.className = `ichart-big-val mono ${
-      isDD ? (pt.value < 0 ? 'text-loss' : '') : pt.value > 0 ? 'text-profit' : pt.value < 0 ? 'text-loss' : ''
+      isDD
+        ? pt.value < 0
+          ? 'text-loss'
+          : ''
+        : hasStartBal
+        ? ''
+        : pt.value > 0
+        ? 'text-profit'
+        : pt.value < 0
+        ? 'text-loss'
+        : ''
     }`;
 
     if (idx > 0 && !isDD) {
@@ -224,13 +254,23 @@ export function mountInteractiveLineChart(container, options) {
 
     metaEl.textContent =
       idx === 0
-        ? 'Starting baseline'
+        ? hasStartBal
+          ? `Starting balance (${formatCurrency(baseVal, currency)})`
+          : 'Starting baseline'
         : `Trade #${idx} · ${pt.label}${pt.symbol ? ` · ${pt.symbol}` : ''}`;
 
     tipEl.innerHTML = `
       <div class="ichart-tip-top">${escapeHtml(idx === 0 ? 'Start' : `${pt.label}${pt.symbol ? ` · ${pt.symbol}` : ''}`)}</div>
       <div class="ichart-tip-val mono ${
-        isDD ? (pt.value < 0 ? 'text-loss' : '') : pt.value > 0 ? 'text-profit' : pt.value < 0 ? 'text-loss' : ''
+        isDD
+          ? pt.value < 0
+            ? 'text-loss'
+            : ''
+          : ptNet > 0
+          ? 'text-profit'
+          : ptNet < 0
+          ? 'text-loss'
+          : ''
       }">${escapeHtml(formattedVal)}</div>
     `;
     tipEl.style.left = `${pt.xPct}%`;
@@ -248,7 +288,13 @@ export function mountInteractiveLineChart(container, options) {
 
     valEl.textContent = defaultMainVal;
     valEl.className = `ichart-big-val mono ${defaultMainCls}`;
-    deltaEl.style.display = 'none';
+    if (hasStartBal) {
+      deltaEl.style.display = 'inline-flex';
+      deltaEl.textContent = defaultDeltaText;
+      deltaEl.className = `ichart-delta-pill mono ${defaultDeltaCls}`;
+    } else {
+      deltaEl.style.display = 'none';
+    }
     metaEl.textContent = defaultMeta;
   }
 
