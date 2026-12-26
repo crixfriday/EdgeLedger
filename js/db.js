@@ -45,9 +45,14 @@ export function subscribeUserData(uid, { onProfile, onTrades, onStrategies, onEr
     profileRef(uid),
     (snap) => {
       if (snap.exists()) {
-        onProfile(snap.data());
+        onProfile({
+          displayName: '',
+          currency: 'USD',
+          startingBalance: 0,
+          ...snap.data()
+        });
       } else {
-        onProfile({ displayName: '', currency: 'USD' });
+        onProfile({ displayName: '', currency: 'USD', startingBalance: 0 });
       }
     },
     (err) => onError?.(err)
@@ -100,6 +105,7 @@ export async function saveUserProfile(uid, data) {
     {
       displayName: (data.displayName || '').trim(),
       currency: data.currency || 'USD',
+      startingBalance: Math.max(0, Number(data.startingBalance) || 0),
       updatedAt: serverTimestamp()
     },
     { merge: true }
