@@ -193,6 +193,7 @@ export function calculateDashboardStats(trades, timeframe = 'ALL') {
     winRate,
     profitFactor,
     avgR,
+    hasRiskData: rCount > 0,
     equityPoints,
     marketBreakdown,
     recentTrades
@@ -234,6 +235,28 @@ export function formatShortDate(value) {
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return '—';
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+export function formatReportDate(isoDateKey, style = 'compact') {
+  if (!isoDateKey) return { main: '—', sub: '', axis: '—' };
+  const parts = String(isoDateKey).split('-').map(Number);
+  if (parts.length < 3) return { main: isoDateKey, sub: '', axis: isoDateKey };
+
+  const d = new Date(parts[0], parts[1] - 1, parts[2]);
+  if (Number.isNaN(d.getTime())) return { main: isoDateKey, sub: '', axis: isoDateKey };
+
+  const day = d.getDate();
+  const mon = d.toLocaleDateString('en-US', { month: 'short' });
+  const weekday = d.toLocaleDateString('en-US', { weekday: 'short' });
+  const year = d.getFullYear();
+
+  if (style === 'iso') {
+    return { main: isoDateKey, sub: weekday, axis: `${String(parts[1]).padStart(2, '0')}/${String(day).padStart(2, '0')}` };
+  }
+  if (style === 'short') {
+    return { main: `${mon} ${day}`, sub: `${weekday}, ${year}`, axis: `${mon} ${day}` };
+  }
+  return { main: `${day} ${mon}`, sub: weekday, axis: `${day} ${mon}` };
 }
 
 export function formatDateTime(value) {
@@ -345,23 +368,40 @@ function getLocalDateKey(d) {
   return `${y}-${m}-${day}`;
 }
 
-function getWeekStartKey(d) {
-  const copy = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-  const day = copy.getDay();
+function getWeekInfo(d) {
+  const start = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const day = start.getDay();
   const diff = day === 0 ? -6 : 1 - day;
-  copy.setDate(copy.getDate() + diff);
+  start.setDate(start.getDate() + diff);
+
+  const end = new Date(start);
+  end.setDate(start.getDate() + 6);
+
+  const sMon = start.toLocaleDateString('en-US', { month: 'short' });
+  const eMon = end.toLocaleDateString('en-US', { month: 'short' });
+  const rangeLabel =
+    sMon === eMon
+      ? `${start.getDate()}–${end.getDate()} ${sMon}`
+      : `${start.getDate()} ${sMon} – ${end.getDate()} ${eMon}`;
+
   return {
-    key: getLocalDateKey(copy),
-    label: `Wk ${copy.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`
+    key: getLocalDateKey(start),
+    label: rangeLabel,
+    axis: `${start.getDate()} ${sMon}`,
+    sub: `${start.getFullYear()}`
   };
 }
 
-function getMonthKey(d) {
+function getMonthInfo(d) {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
+  const monShort = d.toLocaleDateString('en-US', { month: 'short' });
+  const monLong = d.toLocaleDateString('en-US', { month: 'long' });
   return {
     key: `${y}-${m}`,
-    label: d.toLocaleDateString('en-US', { month: 'short', year: 'numeric' })
+    label: `${monLong} ${y}`,
+    axis: `${monShort} '${String(y).slice(-2)}`,
+    sub: `${y}-${m}`
   };
 }
 
@@ -388,7 +428,7 @@ function finalizeGroupMap(map, sortByKey = false) {
 }
 
 export function calculateAnalytics(trades, strategies = [], filters = {}) {
-  const { timeframe = 'ALL', market = 'ALL', strategyId = 'ALL' } = filters;
+  const { timeframe = 'ALL', market = 'ALL', strategyId = 'ALL', dateStyle = 'compact' } = filters;
   const now = Date.now();
   const startOfYear = new Date(new Date().getFullYear(), 0, 1).getTime();
   const dayMs = 86400000;
@@ -433,6 +473,11 @@ export function calculateAnalytics(trades, strategies = [], filters = {}) {
   let maxDrawdown = 0;
   let maxDrawdownPct = null;
 
+  let curWinStreak = 0;
+  let maxWinStreak = 0;
+  let curLossStreak = 0;
+  let maxLossStreak = 0;
+
   const equityPoints = [{ label: 'Start', value: 0 }];
   const drawdownPoints = [{ label: 'Start', value: 0 }];
 
@@ -448,6 +493,7 @@ export function calculateAnalytics(trades, strategies = [], filters = {}) {
       map.set(key, {
         key,
         label,
+        axis: extra.axis || label,
         sub: extra.sub || '',
         color: extra.color || '',
         trades: 0,
@@ -491,11 +537,19 @@ export function calculateAnalytics(trades, strategies = [], filters = {}) {
     if (m.netPnl > 0) {
       wins += 1;
       grossWins += m.netPnl;
+      curWinStreak += 1;
+      curLossStreak = 0;
+      if (curWinStreak > maxWinStreak) maxWinStreak = curWinStreak;
     } else if (m.netPnl < 0) {
       losses += 1;
       grossLosses += Math.abs(m.netPnl);
+      curLossStreak += 1;
+      curWinStreak = 0;
+      if (curLossStreak > maxLossStreak) maxLossStreak = curLossStreak;
     } else {
       breakevens += 1;
+      curWinStreak = 0;
+      curLossStreak = 0;
     }
 
     if (m.realizedR !== null) {
@@ -520,13 +574,14 @@ export function calculateAnalytics(trades, strategies = [], filters = {}) {
     const d = new Date(t.openedAt || Date.now());
     if (!Number.isNaN(d.getTime())) {
       const dKey = getLocalDateKey(d);
-      addToBucket(dailyMap, dKey, formatShortDate(d), m);
+      const fd = formatReportDate(dKey, dateStyle);
+      addToBucket(dailyMap, dKey, fd.main, m, { sub: fd.sub, axis: fd.axis });
 
-      const wk = getWeekStartKey(d);
-      addToBucket(weeklyMap, wk.key, wk.label, m);
+      const wk = getWeekInfo(d);
+      addToBucket(weeklyMap, wk.key, wk.label, m, { sub: wk.sub, axis: wk.axis });
 
-      const mo = getMonthKey(d);
-      addToBucket(monthlyMap, mo.key, mo.label, m);
+      const mo = getMonthInfo(d);
+      addToBucket(monthlyMap, mo.key, mo.label, m, { sub: mo.sub, axis: mo.axis });
 
       const sess = getTradingSession(d);
       addToBucket(bySessionMap, sess.key, sess.key, m, { sub: sess.sub });
@@ -571,9 +626,12 @@ export function calculateAnalytics(trades, strategies = [], filters = {}) {
     avgLoss,
     payoffRatio,
     avgR,
+    hasRiskData: rCount > 0,
     expectancy,
     maxDrawdown,
     maxDrawdownPct,
+    maxWinStreak,
+    maxLossStreak,
     equityPoints,
     drawdownPoints,
     reports: {
