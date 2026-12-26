@@ -130,6 +130,13 @@ export const state = {
     search: '',
     status: 'ALL',
     sort: 'pnl'
+  },
+  analytics: {
+    timeframe: 'ALL',
+    market: 'ALL',
+    strategyId: 'ALL',
+    reportPeriod: 'daily',
+    breakdownTab: 'strategy'
   }
 };
 
