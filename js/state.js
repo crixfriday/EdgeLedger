@@ -4,13 +4,13 @@ const PREFS_KEY = 'edgeledger_prefs_v1';
 const DEV_KEY = 'edgeledger_dev_v1';
 
 const DEFAULT_PREFERENCES = {
-  preset: 'standard', // 'simple' | 'standard' | 'advanced' | 'custom'
+  preset: 'standard',
   showBars: true,
   showProfitFactor: true,
-  showRiskReward: 'auto', // 'off' | 'auto' | 'on'
+  showRiskReward: 'auto',
   showDrawdown: true,
   showExpectancy: true,
-  dateStyle: 'compact' // 'compact' | 'short' | 'iso'
+  dateStyle: 'compact'
 };
 
 const DEFAULT_DEV_MODE = {
@@ -18,6 +18,7 @@ const DEFAULT_DEV_MODE = {
   tradeCount: 36,
   winRate: 58,
   daysSpan: 75,
+  startingBalance: 10000,
   includeStrategies: true,
   includeRiskData: true,
   seed: 42
@@ -105,14 +106,14 @@ const SAMPLE_STRATEGIES = [
 ];
 
 const DEV_INSTRUMENTS = [
-  { symbol: 'NQ1!', market: 'Futures', base: 21250, qty: 3, move: 45, fee: 4.8, lev: 10 },
-  { symbol: 'ES1!', market: 'Futures', base: 6030, qty: 6, move: 16, fee: 4.2, lev: 10 },
-  { symbol: 'BTCUSDT', market: 'Crypto', base: 95200, qty: 0.25, move: 850, fee: 12.5, lev: 5 },
-  { symbol: 'SOLUSDT', market: 'Crypto', base: 212, qty: 20, move: 7.5, fee: 6.4, lev: 3 },
-  { symbol: 'EURUSD', market: 'Forex', base: 1.084, qty: 40000, move: 0.0038, fee: 7.0, lev: 20 },
-  { symbol: 'XAUUSD', market: 'Forex', base: 2645, qty: 8, move: 18, fee: 6.0, lev: 10 },
-  { symbol: 'NVDA', market: 'Stocks', base: 138, qty: 45, move: 4.2, fee: 1.5, lev: 1 },
-  { symbol: 'AAPL', market: 'Stocks', base: 248, qty: 30, move: 3.6, fee: 1.2, lev: 1 }
+  { symbol: 'MNQ1!', market: 'Futures', base: 21250, qty: 2, move: 45, mult: 2, fee: 3.2, lev: 10 },
+  { symbol: 'ES1!', market: 'Futures', base: 6030, qty: 1, move: 5.5, mult: 50, fee: 4.5, lev: 10 },
+  { symbol: 'BTCUSDT', market: 'Crypto', base: 95200, qty: 0.25, move: 850, mult: 1, fee: 11.5, lev: 5 },
+  { symbol: 'SOLUSDT', market: 'Crypto', base: 212, qty: 25, move: 7.5, mult: 1, fee: 6.4, lev: 3 },
+  { symbol: 'EURUSD', market: 'Forex', base: 1.084, qty: 40000, move: 0.0038, mult: 1, fee: 7.0, lev: 20 },
+  { symbol: 'XAUUSD', market: 'Forex', base: 2645, qty: 10, move: 16, mult: 1, fee: 6.0, lev: 10 },
+  { symbol: 'NVDA', market: 'Stocks', base: 138, qty: 45, move: 4.2, mult: 1, fee: 1.5, lev: 1 },
+  { symbol: 'AAPL', market: 'Stocks', base: 248, qty: 30, move: 3.6, mult: 1, fee: 1.2, lev: 1 }
 ];
 
 const SESSION_HOURS_UTC = [2, 5, 9, 11, 14, 15, 16, 18, 20, 22];
@@ -141,22 +142,30 @@ export function generateTestDataset(cfg) {
     const dir = side === 'LONG' ? 1 : -1;
 
     const progress = (count - i) / count;
-    const dayOffset = Math.max(0.1, progress * spanDays - rand() * (spanDays / count));
+    const dayOffset = Math.max(0.15, progress * spanDays - rand() * (spanDays / count));
     const dt = new Date(now - dayOffset * 86400000);
     const utcHour = SESSION_HOURS_UTC[Math.floor(rand() * SESSION_HOURS_UTC.length)];
     dt.setUTCHours(utcHour, Math.floor(rand() * 55), 0, 0);
 
     const entryPrice = roundPrice(inst.base * (0.97 + rand() * 0.06), inst.base);
-    const qtyScale = 0.6 + rand() * 0.9;
-    const totalQty = inst.qty < 1 ? Number((inst.qty * qtyScale).toFixed(2)) : Math.max(1, Math.round(inst.qty * qtyScale));
+    const qtyScale = 0.7 + rand() * 0.8;
+    const totalQty =
+      inst.qty < 1
+        ? Number((inst.qty * qtyScale).toFixed(2))
+        : Math.max(1, Math.round(inst.qty * qtyScale));
 
     const riskMove = inst.move * (0.65 + rand() * 0.75);
     const isWin = rand() < winProb;
-    const rrMult = isWin ? 1.15 + rand() * 1.95 : -(0.65 + rand() * 0.55);
+    const rrMult = isWin ? 1.2 + rand() * 1.9 : -(0.65 + rand() * 0.5);
     const exitPrice = roundPrice(Math.max(0.0001, entryPrice + dir * riskMove * rrMult), inst.base);
 
     const isOpen = i === 0 && count >= 6;
     const isPartial = !isOpen && rand() < 0.14;
+
+    const holdMins = isWin
+      ? Math.round(25 + rand() * 240)
+      : Math.round(12 + rand() * 95);
+    const closedDt = new Date(dt.getTime() + holdMins * 60000);
 
     const entries = [{ price: entryPrice, qty: totalQty, fee: 0 }];
     let exits = [];
@@ -200,14 +209,17 @@ export function generateTestDataset(cfg) {
 
     trades.push({
       id: `dev-trade-${i + 1}`,
+      entryMode: 'detailed',
       symbol: inst.symbol,
       market: inst.market,
       side,
       leverage: inst.lev,
+      multiplier: inst.mult,
       stopLoss,
       takeProfit,
       fees: Number((inst.fee * (0.7 + rand() * 0.6)).toFixed(2)),
       openedAt: dt.toISOString().slice(0, 16),
+      closedAt: isOpen ? null : closedDt.toISOString().slice(0, 16),
       strategyId: strat ? strat.id : null,
       strategyName: strat ? strat.name : null,
       checkedConditions,
@@ -233,6 +245,7 @@ const initialPreview = generateTestDataset({
   tradeCount: 16,
   winRate: 62,
   daysSpan: 45,
+  startingBalance: 10000,
   includeStrategies: true,
   includeRiskData: true,
   seed: 108
@@ -252,7 +265,8 @@ export const state = {
   authReady: false,
   profile: {
     displayName: '',
-    currency: 'USD'
+    currency: 'USD',
+    startingBalance: 0
   },
   trades: [],
   strategies: [],
@@ -371,6 +385,14 @@ export function regenerateDevData() {
 
 export function isDevDataActive() {
   return Boolean(state.devMode?.enabled);
+}
+
+export function getStartingBalance() {
+  if (state.devMode?.enabled) {
+    return Math.max(0, Number(state.devMode.startingBalance) || 0);
+  }
+  if (!state.user) return 10000;
+  return Math.max(0, Number(state.profile.startingBalance) || 0);
 }
 
 export function getActiveTrades() {
