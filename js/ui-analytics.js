@@ -12,205 +12,12 @@ import {
   updatePreferences,
   applyViewPreset
 } from './state.js';
+import {
+  mountInteractiveLineChart,
+  mountInteractiveBarChart
+} from './charts.js';
 
 const MARKETS = ['Futures', 'Crypto', 'Forex', 'Stocks', 'Options', 'Other'];
-
-function formatCompactMoney(val, currency = 'USD', signed = false) {
-  const num = Number(val) || 0;
-  const abs = Math.abs(num);
-  const sym = currency === 'EUR' ? '€' : currency === 'GBP' ? '£' : currency === 'JPY' ? '¥' : '$';
-  let body;
-
-  if (abs >= 1000000) body = `${(abs / 1000000).toFixed(1)}M`;
-  else if (abs >= 1000) body = `${(abs / 1000).toFixed(1)}k`;
-  else if (abs >= 100) body = `${Math.round(abs)}`;
-  else body = `${abs.toFixed(0)}`;
-
-  if (num < 0) return `-${sym}${body}`;
-  if (signed && num > 0) return `+${sym}${body}`;
-  return `${sym}${body}`;
-}
-
-function renderEquityChart(points, currency) {
-  if (!points || points.length < 2) {
-    return `
-      <div class="empty-state" style="padding: 52px 16px;">
-        <div class="empty-desc">Close a trade to see your equity curve.</div>
-      </div>
-    `;
-  }
-
-  const width = 600;
-  const height = 210;
-  const padY = 14;
-
-  const values = points.map((p) => p.value);
-  const minVal = Math.min(...values, 0);
-  const maxVal = Math.max(...values, 0);
-  const range = maxVal - minVal || 1;
-  const midVal = (maxVal + minVal) / 2;
-
-  const coords = points.map((p, i) => {
-    const x = (i / (points.length - 1)) * width;
-    const y = height - padY - ((p.value - minVal) / range) * (height - padY * 2);
-    return { x, y, ...p };
-  });
-
-  const linePath = coords
-    .map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
-    .join(' ');
-  const zeroY = height - padY - ((0 - minVal) / range) * (height - padY * 2);
-  const areaPath = `${linePath} L ${width} ${zeroY.toFixed(1)} L 0 ${zeroY.toFixed(1)} Z`;
-
-  const last = coords[coords.length - 1];
-  const color = last.value >= 0 ? '#10b981' : '#ef4444';
-  const fillId = last.value >= 0 ? 'anEqPos' : 'anEqNeg';
-  const midPoint = points[Math.floor(points.length / 2)];
-
-  return `
-    <div class="chart-frame">
-      <div class="chart-y-axis mono">
-        <span>${escapeHtml(formatCompactMoney(maxVal, currency, true))}</span>
-        <span>${escapeHtml(formatCompactMoney(midVal, currency, true))}</span>
-        <span>${escapeHtml(formatCompactMoney(minVal, currency, true))}</span>
-      </div>
-      <div>
-        <div class="chart-wrap">
-          <svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-label="Equity curve">
-            <defs>
-              <linearGradient id="anEqPos" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#10b981" stop-opacity="0.26" />
-                <stop offset="100%" stop-color="#10b981" stop-opacity="0" />
-              </linearGradient>
-              <linearGradient id="anEqNeg" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#ef4444" stop-opacity="0.26" />
-                <stop offset="100%" stop-color="#ef4444" stop-opacity="0" />
-              </linearGradient>
-            </defs>
-            <line x1="0" y1="${padY}" x2="${width}" y2="${padY}" stroke="#202026" stroke-width="1" vector-effect="non-scaling-stroke" />
-            <line x1="0" y1="${zeroY.toFixed(1)}" x2="${width}" y2="${zeroY.toFixed(1)}" stroke="#32323c" stroke-dasharray="4 4" stroke-width="1" vector-effect="non-scaling-stroke" />
-            <line x1="0" y1="${height - padY}" x2="${width}" y2="${height - padY}" stroke="#202026" stroke-width="1" vector-effect="non-scaling-stroke" />
-            <path d="${areaPath}" fill="url(#${fillId})" />
-            <path d="${linePath}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" />
-          </svg>
-        </div>
-        <div class="chart-x-axis mono">
-          <span>${escapeHtml(points[1]?.label || 'Start')}</span>
-          <span>${escapeHtml(midPoint?.label || '')}</span>
-          <span>${escapeHtml(last.label || '')}</span>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-function renderDrawdownChart(points, maxDrawdown, currency) {
-  if (!points || points.length < 2) {
-    return `
-      <div class="empty-state" style="padding: 52px 16px;">
-        <div class="empty-desc">No closed trade drawdown data yet.</div>
-      </div>
-    `;
-  }
-
-  const width = 600;
-  const height = 210;
-  const padY = 14;
-
-  const minVal = Math.min(...points.map((p) => p.value), 0);
-  const range = Math.abs(minVal) || 1;
-
-  const coords = points.map((p, i) => {
-    const x = (i / (points.length - 1)) * width;
-    const y = padY + (Math.abs(p.value) / range) * (height - padY * 2);
-    return { x, y, ...p };
-  });
-
-  const linePath = coords
-    .map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
-    .join(' ');
-  const areaPath = `${linePath} L ${width} ${padY} L 0 ${padY} Z`;
-
-  const last = coords[coords.length - 1];
-  const midPoint = points[Math.floor(points.length / 2)];
-
-  return `
-    <div class="chart-frame">
-      <div class="chart-y-axis mono">
-        <span>${escapeHtml(formatCompactMoney(0, currency))}</span>
-        <span>${escapeHtml(formatCompactMoney(-maxDrawdown / 2, currency))}</span>
-        <span>${escapeHtml(formatCompactMoney(-maxDrawdown, currency))}</span>
-      </div>
-      <div>
-        <div class="chart-wrap">
-          <svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-label="Drawdown curve">
-            <defs>
-              <linearGradient id="anDdFill" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#ef4444" stop-opacity="0.05" />
-                <stop offset="100%" stop-color="#ef4444" stop-opacity="0.3" />
-              </linearGradient>
-            </defs>
-            <line x1="0" y1="${padY}" x2="${width}" y2="${padY}" stroke="#32323c" stroke-dasharray="4 4" stroke-width="1" vector-effect="non-scaling-stroke" />
-            <line x1="0" y1="${(height / 2).toFixed(1)}" x2="${width}" y2="${(height / 2).toFixed(1)}" stroke="#202026" stroke-width="1" vector-effect="non-scaling-stroke" />
-            <line x1="0" y1="${height - padY}" x2="${width}" y2="${height - padY}" stroke="#202026" stroke-width="1" vector-effect="non-scaling-stroke" />
-            <path d="${areaPath}" fill="url(#anDdFill)" />
-            <path d="${linePath}" fill="none" stroke="#ef4444" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" />
-          </svg>
-        </div>
-        <div class="chart-x-axis mono">
-          <span>${escapeHtml(points[1]?.label || 'Start')}</span>
-          <span>${escapeHtml(midPoint?.label || '')}</span>
-          <span>${escapeHtml(last.label || '')}</span>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-function renderReportBarsHtml(rows, currency) {
-  if (!rows || !rows.length) {
-    return `
-      <div class="empty-state" style="padding: 36px 16px;">
-        <div class="empty-desc">No closed trades in this period.</div>
-      </div>
-    `;
-  }
-
-  const slice = rows.slice(-14);
-  const maxAbs = Math.max(...slice.map((r) => Math.abs(r.netPnl)), 1);
-
-  return `
-    <div class="bar-chart-scroll">
-      <div class="bar-chart-stage">
-        ${slice
-          .map((r) => {
-            const pct = Math.max(6, Math.round((Math.abs(r.netPnl) / maxAbs) * 100));
-            const isPos = r.netPnl >= 0;
-            const valCls = r.netPnl > 0 ? 'text-profit' : r.netPnl < 0 ? 'text-loss' : 'text-muted';
-            const tip = `${r.label}: ${formatCurrency(r.netPnl, currency, true)} (${r.trades} trades)`;
-
-            return `
-              <div class="bar-col" title="${escapeHtml(tip)}">
-                <span class="bar-val-tag ${valCls}">
-                  ${escapeHtml(formatCompactMoney(r.netPnl, currency, true))}
-                </span>
-                <div class="bar-plot">
-                  <div class="bar-half bar-half-pos">
-                    ${isPos ? `<div class="bar-pillar bar-pillar-pos" style="height:${pct}%;"></div>` : ''}
-                  </div>
-                  <div class="bar-half bar-half-neg">
-                    ${!isPos ? `<div class="bar-pillar bar-pillar-neg" style="height:${pct}%;"></div>` : ''}
-                  </div>
-                </div>
-                <span class="bar-date-label">${escapeHtml(r.axis || r.label)}</span>
-              </div>
-            `;
-          })
-          .join('')}
-      </div>
-    </div>
-  `;
-}
 
 function renderWinRateVisual(winRate, showBars) {
   const pct = Math.max(0, Math.min(100, Number(winRate) || 0));
@@ -273,7 +80,6 @@ export function renderAnalytics(container, { onOpenAuth, onOpenDev }) {
       ? `1 : ${formatNumber(data.payoffRatio, 2)}`
       : '—';
 
-  const lastEquity = data.equityPoints[data.equityPoints.length - 1]?.value || 0;
   const reportRows = data.reports[af.reportPeriod] || [];
   const reportRowsNewest = [...reportRows].reverse();
   const breakdownRows = data.breakdowns[af.breakdownTab] || [];
@@ -508,7 +314,7 @@ export function renderAnalytics(container, { onOpenAuth, onOpenDev }) {
       ${kpiCards.join('')}
     </section>
 
-    <!-- Equity & Drawdown Charts -->
+    <!-- Interactive Equity & Drawdown Charts -->
     <section class="${showDD ? 'grid-2' : ''}">
       <div class="card">
         <div class="card-header">
@@ -516,12 +322,9 @@ export function renderAnalytics(container, { onOpenAuth, onOpenDev }) {
             <div class="card-title">Equity Curve</div>
             <div class="card-subtitle">Cumulative net P&amp;L across closed trades</div>
           </div>
-          <span class="chart-stat-pill mono ${lastEquity > 0 ? 'text-profit' : lastEquity < 0 ? 'text-loss' : ''}">
-            ${escapeHtml(formatCurrency(lastEquity, currency, true))}
-          </span>
         </div>
         <div class="card-body">
-          ${renderEquityChart(data.equityPoints, currency)}
+          <div id="an-equity-chart"></div>
         </div>
       </div>
 
@@ -534,12 +337,9 @@ export function renderAnalytics(container, { onOpenAuth, onOpenDev }) {
               <div class="card-title">Drawdown Curve</div>
               <div class="card-subtitle">Distance below equity high-water mark</div>
             </div>
-            <span class="chart-stat-pill mono ${data.maxDrawdown > 0 ? 'text-loss' : ''}">
-              Max DD ${data.maxDrawdown > 0 ? `-${escapeHtml(formatCurrency(data.maxDrawdown, currency))}` : escapeHtml(formatCurrency(0, currency))}
-            </span>
           </div>
           <div class="card-body">
-            ${renderDrawdownChart(data.drawdownPoints, data.maxDrawdown, currency)}
+            <div id="an-dd-chart"></div>
           </div>
         </div>
       `
@@ -552,7 +352,7 @@ export function renderAnalytics(container, { onOpenAuth, onOpenDev }) {
       <div class="card-header">
         <div>
           <div class="card-title">Performance Reports</div>
-          <div class="card-subtitle">Net P&amp;L grouped by day, week, or month</div>
+          <div class="card-subtitle">Tap or hover any bar to inspect period stats</div>
         </div>
         <div class="pill-group">
           ${[
@@ -572,7 +372,7 @@ export function renderAnalytics(container, { onOpenAuth, onOpenDev }) {
       </div>
 
       <div class="card-body">
-        ${renderReportBarsHtml(reportRows, currency)}
+        <div id="an-bar-chart"></div>
       </div>
 
       ${
@@ -842,6 +642,27 @@ export function renderAnalytics(container, { onOpenAuth, onOpenDev }) {
       </div>
     </section>
   `;
+
+  mountInteractiveLineChart(container.querySelector('#an-equity-chart'), {
+    points: data.equityPoints,
+    currency,
+    mode: 'equity',
+    emptyText: 'Close a trade to see your equity curve.'
+  });
+
+  if (showDD) {
+    mountInteractiveLineChart(container.querySelector('#an-dd-chart'), {
+      points: data.drawdownPoints,
+      currency,
+      mode: 'drawdown',
+      emptyText: 'No closed trade drawdown data yet.'
+    });
+  }
+
+  mountInteractiveBarChart(container.querySelector('#an-bar-chart'), {
+    rows: reportRows,
+    currency
+  });
 
   container.querySelector('#an-signin-btn')?.addEventListener('click', onOpenAuth);
   container.querySelector('#an-dev-btn')?.addEventListener('click', onOpenDev);
