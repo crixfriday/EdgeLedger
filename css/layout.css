@@ -251,6 +251,46 @@
   gap: 12px;
 }
 
+/* Mobile Sticky Bottom Navigation */
+.bottom-nav {
+  display: none;
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  background: rgba(17, 17, 20, 0.95);
+  backdrop-filter: blur(12px);
+  border-top: 1px solid var(--border-subtle);
+  padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 2px;
+}
+
+.bottom-nav-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 5px 2px;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 500;
+  transition: color var(--transition), background var(--transition);
+}
+
+.bottom-nav-item .bnav-icon {
+  font-size: 15px;
+  line-height: 1.1;
+}
+
+.bottom-nav-item.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
 /* Mobile Backdrop & Utilities */
 .mobile-backdrop {
   display: none;
@@ -311,7 +351,15 @@
   }
 
   .main-content {
-    padding: 16px 14px 28px;
+    padding: 16px 14px 86px;
+  }
+
+  .bottom-nav {
+    display: grid;
+  }
+
+  .toast-root {
+    bottom: 76px;
   }
 
   .grid-2,
