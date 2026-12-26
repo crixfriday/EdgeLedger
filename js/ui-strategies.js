@@ -6,7 +6,13 @@ import {
   formatShortDate,
   escapeHtml
 } from './math.js';
-import { state, showToast } from './state.js';
+import {
+  state,
+  getActiveTrades,
+  getActiveStrategies,
+  isDevDataActive,
+  showToast
+} from './state.js';
 import { createStrategy, updateStrategy, deleteStrategy } from './db.js';
 
 const ACCENT_COLORS = [
@@ -158,14 +164,34 @@ function statusBadgeClass(status) {
   return 'badge-active';
 }
 
+function renderWinRateVisual(winRate, showBars) {
+  const pct = Math.max(0, Math.min(100, Number(winRate) || 0));
+  const color = pct >= 55 ? '#10b981' : pct >= 40 ? '#3b82f6' : '#ef4444';
+
+  if (!showBars) {
+    return `<span class="mono">${formatNumber(pct, 1)}%</span>`;
+  }
+
+  return `
+    <span class="winrate-cell">
+      <span class="mono">${formatNumber(pct, 1)}%</span>
+      <span class="mini-bar-track">
+        <span class="mini-bar-fill" style="width:${pct.toFixed(0)}%;background:${color};"></span>
+      </span>
+    </span>
+  `;
+}
+
 function getFilteredStrategies() {
   const { search, status, sort } = state.strategyView;
   const term = search.trim().toLowerCase();
+  const activeStrategies = getActiveStrategies();
+  const activeTrades = getActiveTrades();
 
-  const list = state.strategies
+  const list = activeStrategies
     .map((s) => ({
       ...s,
-      stats: calculateStrategyStats(s, state.trades)
+      stats: calculateStrategyStats(s, activeTrades)
     }))
     .filter((s) => {
       if (status !== 'ALL' && (s.status || 'ACTIVE') !== status) return false;
@@ -191,11 +217,23 @@ function renderStrategyResults(container, callbacks) {
   const listHost = container.querySelector('#strat-results');
   if (!kpiHost || !listHost) return;
 
+  const devActive = isDevDataActive();
+  const prefs = state.preferences;
   const currency = state.profile.currency || 'USD';
-  const allWithStats = state.strategies.map((s) => ({
+  const activeStrategies = getActiveStrategies();
+  const activeTrades = getActiveTrades();
+
+  const allWithStats = activeStrategies.map((s) => ({
     ...s,
-    stats: calculateStrategyStats(s, state.trades)
+    stats: calculateStrategyStats(s, activeTrades)
   }));
+
+  const showPF = Boolean(prefs.showProfitFactor);
+  const showBars = Boolean(prefs.showBars);
+  const hasAnyR = allWithStats.some((s) => s.stats.avgR !== null);
+  const showRR =
+    prefs.showRiskReward === 'on' ||
+    (prefs.showRiskReward === 'auto' && hasAnyR);
 
   const activeCount = allWithStats.filter((s) => (s.status || 'ACTIVE') === 'ACTIVE').length;
   const withTrades = allWithStats.filter((s) => s.stats.realizedCount > 0);
@@ -224,7 +262,7 @@ function renderStrategyResults(container, callbacks) {
     <div class="kpi-card">
       <span class="kpi-label">Linked Trades</span>
       <span class="kpi-value mono">${allWithStats.reduce((sum, s) => sum + s.stats.tradeCount, 0)}</span>
-      <span class="kpi-sub">of ${state.trades.length} total trades</span>
+      <span class="kpi-sub">of ${activeTrades.length} total trades</span>
     </div>
     <div class="kpi-card">
       <span class="kpi-label">Avg Checklist Compliance</span>
@@ -235,19 +273,29 @@ function renderStrategyResults(container, callbacks) {
 
   const filtered = getFilteredStrategies();
 
-  if (!state.strategies.length) {
+  if (!activeStrategies.length) {
     listHost.innerHTML = `
       <div class="card">
         <div class="empty-state">
           <span class="badge badge-muted">Strategy Builder</span>
-          <div class="empty-title">Build your first strategy</div>
+          <div class="empty-title">${devActive ? 'Sample Strategies Turned Off' : 'Build your first strategy'}</div>
           <div class="empty-desc">
-            Define custom entry conditions, checklists, rules, and tags for any trading style — or start from a template.
+            ${
+              devActive
+                ? 'Enable "Include Strategies" in Dev Mode settings to test strategies here.'
+                : 'Define custom entry conditions, checklists, rules, and tags for any trading style — or start from a template.'
+            }
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:6px;">
-            <button id="empty-tpl-btn" class="btn btn-secondary">Browse Templates</button>
-            <button id="empty-new-btn" class="btn btn-primary">+ New Strategy</button>
-          </div>
+          ${
+            !devActive
+              ? `
+            <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:6px;">
+              <button id="empty-tpl-btn" class="btn btn-secondary">Browse Templates</button>
+              <button id="empty-new-btn" class="btn btn-primary">+ New Strategy</button>
+            </div>
+          `
+              : ''
+          }
         </div>
       </div>
     `;
@@ -279,11 +327,11 @@ function renderStrategyResults(container, callbacks) {
                 <th>Status</th>
                 <th class="num">Trades</th>
                 <th class="num">Win Rate</th>
-                <th class="num">Profit Factor</th>
-                <th class="num">Avg R</th>
+                ${showPF ? `<th class="num">Profit Factor</th>` : ''}
+                ${showRR ? `<th class="num">Avg R</th>` : ''}
                 <th class="num">Compliance</th>
                 <th class="num">Net P&amp;L</th>
-                <th class="num">Actions</th>
+                ${!devActive ? `<th class="num">Actions</th>` : ''}
               </tr>
             </thead>
             <tbody>
@@ -311,15 +359,21 @@ function renderStrategyResults(container, callbacks) {
                       </td>
                       <td><span class="badge ${statusBadgeClass(s.status)}">${escapeHtml(s.status || 'ACTIVE')}</span></td>
                       <td class="num">${st.tradeCount}</td>
-                      <td class="num">${st.realizedCount ? `${formatNumber(st.winRate, 1)}%` : '—'}</td>
-                      <td class="num">${pf}</td>
-                      <td class="num">${avgR}</td>
+                      <td class="num">${st.realizedCount ? renderWinRateVisual(st.winRate, showBars) : '—'}</td>
+                      ${showPF ? `<td class="num">${pf}</td>` : ''}
+                      ${showRR ? `<td class="num">${avgR}</td>` : ''}
                       <td class="num">${comp}</td>
                       <td class="num ${pnlCls}">${escapeHtml(formatCurrency(st.netPnl, currency, true))}</td>
-                      <td class="num" style="white-space:nowrap;">
-                        <button class="btn btn-ghost btn-sm" data-edit-strat="${escapeHtml(s.id)}">Edit</button>
-                        <button class="btn btn-ghost btn-sm" data-dup-strat="${escapeHtml(s.id)}">Copy</button>
-                      </td>
+                      ${
+                        !devActive
+                          ? `
+                        <td class="num" style="white-space:nowrap;">
+                          <button class="btn btn-ghost btn-sm" data-edit-strat="${escapeHtml(s.id)}">Edit</button>
+                          <button class="btn btn-ghost btn-sm" data-dup-strat="${escapeHtml(s.id)}">Copy</button>
+                        </td>
+                      `
+                          : ''
+                      }
                     </tr>
                   `;
                 })
@@ -344,6 +398,7 @@ function renderStrategyResults(container, callbacks) {
                 : '—';
             const avgR =
               st.avgR !== null ? `${st.avgR >= 0 ? '+' : ''}${formatNumber(st.avgR, 2)}R` : '—';
+            const barColor = st.winRate >= 55 ? '#10b981' : st.winRate >= 40 ? '#3b82f6' : '#ef4444';
 
             return `
               <div class="strategy-card">
@@ -379,17 +434,39 @@ function renderStrategyResults(container, callbacks) {
                         ${st.realizedCount ? `${formatNumber(st.winRate, 1)}%` : '—'}
                       </div>
                     </div>
+                    ${
+                      showPF
+                        ? `
+                      <div>
+                        <div class="calc-label">Profit Factor</div>
+                        <div class="mono">${pf}</div>
+                      </div>
+                    `
+                        : ''
+                    }
                     <div>
-                      <div class="calc-label">Profit Factor</div>
-                      <div class="mono">${pf}</div>
-                    </div>
-                    <div>
-                      <div class="calc-label">Avg R / Comp.</div>
+                      <div class="calc-label">${showRR ? 'Avg R / Comp.' : 'Compliance'}</div>
                       <div class="mono">
-                        ${avgR} &middot; ${st.avgCompliance !== null ? `${formatNumber(st.avgCompliance, 0)}%` : '—'}
+                        ${
+                          showRR
+                            ? `${avgR} &middot; ${st.avgCompliance !== null ? `${formatNumber(st.avgCompliance, 0)}%` : '—'}`
+                            : st.avgCompliance !== null
+                            ? `${formatNumber(st.avgCompliance, 0)}%`
+                            : '—'
+                        }
                       </div>
                     </div>
                   </div>
+
+                  ${
+                    showBars && st.realizedCount > 0
+                      ? `
+                    <div class="progress-bar">
+                      <span class="progress-fill" style="width:${Math.min(100, st.winRate).toFixed(0)}%;background:${barColor};"></span>
+                    </div>
+                  `
+                      : ''
+                  }
 
                   ${
                     s.tags?.length
@@ -406,9 +483,15 @@ function renderStrategyResults(container, callbacks) {
 
                   <div style="display:flex;gap:6px;margin-top:auto;padding-top:4px;flex-wrap:wrap;">
                     <button class="btn btn-secondary btn-sm" data-view-strat="${escapeHtml(s.id)}">View</button>
-                    <button class="btn btn-ghost btn-sm" data-edit-strat="${escapeHtml(s.id)}">Edit</button>
-                    <button class="btn btn-ghost btn-sm" data-dup-strat="${escapeHtml(s.id)}">Copy</button>
-                    <button class="btn btn-danger btn-sm" style="margin-left:auto;" data-del-strat="${escapeHtml(s.id)}">Delete</button>
+                    ${
+                      !devActive
+                        ? `
+                      <button class="btn btn-ghost btn-sm" data-edit-strat="${escapeHtml(s.id)}">Edit</button>
+                      <button class="btn btn-ghost btn-sm" data-dup-strat="${escapeHtml(s.id)}">Copy</button>
+                      <button class="btn btn-danger btn-sm" style="margin-left:auto;" data-del-strat="${escapeHtml(s.id)}">Delete</button>
+                    `
+                        : `<span class="text-muted" style="margin-left:auto;font-size:11px;align-self:center;">Dev Test</span>`
+                    }
                   </div>
                 </div>
               </div>
@@ -422,7 +505,7 @@ function renderStrategyResults(container, callbacks) {
   listHost.querySelectorAll('[data-view-strat]').forEach((el) => {
     el.addEventListener('click', (e) => {
       if (e.target.closest('button[data-edit-strat], button[data-dup-strat], button[data-del-strat]')) return;
-      const found = state.strategies.find((s) => s.id === el.dataset.viewStrat);
+      const found = activeStrategies.find((s) => s.id === el.dataset.viewStrat);
       if (found) openStrategyDetailModal(found, callbacks);
     });
   });
@@ -470,27 +553,51 @@ function renderStrategyResults(container, callbacks) {
 }
 
 export function renderStrategies(container, callbacks) {
-  if (!state.user) {
+  const devActive = isDevDataActive();
+
+  if (!state.user && !devActive) {
     container.innerHTML = `
       <div class="card">
         <div class="empty-state">
           <span class="badge badge-muted">Phase 3 — Strategy Builder</span>
           <div class="empty-title">Sign in to build and track strategies</div>
           <div class="empty-desc">
-            Create custom rules, checklists, and tags, then track live performance directly from your Trade Journal.
+            Create custom rules, checklists, and tags, then track live performance directly from your Trade Journal — or test with Dev Mode.
           </div>
-          <button id="strat-auth-btn" class="btn btn-primary" style="margin-top:6px;">Sign In / Guest Session</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:6px;">
+            <button id="strat-dev-btn" class="btn btn-dev">Dev Mode</button>
+            <button id="strat-auth-btn" class="btn btn-primary">Sign In / Guest Session</button>
+          </div>
         </div>
       </div>
     `;
     container.querySelector('#strat-auth-btn')?.addEventListener('click', callbacks.onOpenAuth);
+    container.querySelector('#strat-dev-btn')?.addEventListener('click', callbacks.onOpenDev);
     return;
   }
 
   const sv = state.strategyView;
 
   container.innerHTML = `
-    <section id="strat-kpis" class="kpi-grid"></section>
+    ${
+      devActive
+        ? `
+      <div class="dev-banner">
+        <div>
+          <div style="font-weight:600;color:var(--warning);font-size:13px;">
+            Dev Testing Mode Active
+          </div>
+          <div class="text-secondary" style="font-size:12px;">
+            Viewing generated sample strategies and performance stats (read-only).
+          </div>
+        </div>
+        <button id="strat-dev-btn" class="btn btn-dev btn-sm">Configure Dev Data</button>
+      </div>
+    `
+        : ''
+    }
+
+    <section id="strat-kpis" class="kpi-grid-auto"></section>
 
     <section class="card">
       <div class="card-body">
@@ -522,8 +629,14 @@ export function renderStrategies(container, callbacks) {
             <button type="button" class="pill ${sv.mode === 'table' ? 'active' : ''}" data-view-mode="table">Table</button>
           </div>
 
-          <button id="strat-templates-btn" class="btn btn-secondary">Templates</button>
-          <button id="strat-new-btn" class="btn btn-primary">+ New Strategy</button>
+          ${
+            !devActive
+              ? `
+            <button id="strat-templates-btn" class="btn btn-secondary">Templates</button>
+            <button id="strat-new-btn" class="btn btn-primary">+ New Strategy</button>
+          `
+              : ''
+          }
         </div>
       </div>
     </section>
@@ -532,6 +645,8 @@ export function renderStrategies(container, callbacks) {
   `;
 
   renderStrategyResults(container, callbacks);
+
+  container.querySelector('#strat-dev-btn')?.addEventListener('click', callbacks.onOpenDev);
 
   container.querySelector('#strat-search')?.addEventListener('input', (e) => {
     state.strategyView.search = e.target.value;
@@ -725,7 +840,7 @@ export function openStrategyModal(existing = null, template = null) {
           <div class="form-group">
             <label class="form-label">Custom Tags</label>
             <div style="display:flex;gap:8px;">
-              <input id="sf-tag-input" class="input" type="text" placeholder="Add tag (e.g. A+, high-volume, ny-session)" />
+              <input id="sf-tag-input" class="input" type="text" placeholder="Add tag (e.g. a-plus, high-volume, ny-session)" />
               <button type="button" id="sf-add-tag" class="btn btn-secondary btn-sm">Add</button>
             </div>
             <div id="sf-tags" class="tag-list" style="margin-top:4px;"></div>
@@ -1033,8 +1148,18 @@ function openStrategyDetailModal(strategy, callbacks) {
   const root = document.getElementById('modal-root');
   if (!root) return;
 
-  const st = calculateStrategyStats(strategy, state.trades);
+  const devActive = isDevDataActive();
+  const isReadOnly = devActive || String(strategy.id || '').startsWith('dev-') || !state.user;
+  const activeTrades = getActiveTrades();
+  const st = calculateStrategyStats(strategy, activeTrades);
+  const prefs = state.preferences;
   const currency = state.profile.currency || 'USD';
+
+  const showPF = Boolean(prefs.showProfitFactor);
+  const showRR =
+    prefs.showRiskReward === 'on' ||
+    (prefs.showRiskReward === 'auto' && st.avgR !== null);
+
   const pnlCls = st.netPnl > 0 ? 'text-profit' : st.netPnl < 0 ? 'text-loss' : '';
   const pf =
     st.profitFactor === Infinity
@@ -1072,16 +1197,28 @@ function openStrategyDetailModal(strategy, callbacks) {
                 <span class="calc-label">Win Rate</span>
                 <span class="calc-val mono">${st.realizedCount ? `${formatNumber(st.winRate, 1)}%` : '—'}</span>
               </div>
-              <div class="calc-item">
-                <span class="calc-label">Profit Factor</span>
-                <span class="calc-val mono">${pf}</span>
-              </div>
-              <div class="calc-item">
-                <span class="calc-label">Avg R</span>
-                <span class="calc-val mono">
-                  ${st.avgR !== null ? `${st.avgR >= 0 ? '+' : ''}${formatNumber(st.avgR, 2)}R` : '—'}
-                </span>
-              </div>
+              ${
+                showPF
+                  ? `
+                <div class="calc-item">
+                  <span class="calc-label">Profit Factor</span>
+                  <span class="calc-val mono">${pf}</span>
+                </div>
+              `
+                  : ''
+              }
+              ${
+                showRR
+                  ? `
+                <div class="calc-item">
+                  <span class="calc-label">Avg R</span>
+                  <span class="calc-val mono">
+                    ${st.avgR !== null ? `${st.avgR >= 0 ? '+' : ''}${formatNumber(st.avgR, 2)}R` : '—'}
+                  </span>
+                </div>
+              `
+                  : ''
+              }
               <div class="calc-item">
                 <span class="calc-label">Trades</span>
                 <span class="calc-val mono">${st.tradeCount}</span>
@@ -1202,28 +1339,38 @@ function openStrategyDetailModal(strategy, callbacks) {
         </div>
 
         <div class="modal-footer" style="flex-wrap:wrap;">
-          <button class="btn btn-danger" id="sd-del-btn" style="margin-right:auto;">Delete</button>
-          <button class="btn btn-secondary" id="sd-edit-btn">Edit</button>
-          <button class="btn btn-primary" id="sd-log-btn">+ Log Trade</button>
+          ${
+            !isReadOnly
+              ? `
+            <button class="btn btn-danger" id="sd-del-btn" style="margin-right:auto;">Delete</button>
+            <button class="btn btn-secondary" id="sd-edit-btn">Edit</button>
+            <button class="btn btn-primary" id="sd-log-btn">+ Log Trade</button>
+          `
+              : `
+            <span class="text-muted" style="margin-right:auto;font-size:12px;">Dev test strategy (read-only)</span>
+            <button class="btn btn-ghost" id="sd-ok-btn">Close</button>
+          `
+          }
         </div>
       </div>
     </div>
   `;
 
   root.querySelector('#sdetail-close').addEventListener('click', closeModal);
+  root.querySelector('#sd-ok-btn')?.addEventListener('click', closeModal);
   root.querySelector('#sdetail-overlay').addEventListener('click', (e) => {
     if (e.target.id === 'sdetail-overlay') closeModal();
   });
 
-  root.querySelector('#sd-edit-btn').addEventListener('click', () => openStrategyModal(strategy));
-  root.querySelector('#sd-del-btn').addEventListener('click', () => openDeleteStrategyModal(strategy));
-  root.querySelector('#sd-log-btn').addEventListener('click', () => {
+  root.querySelector('#sd-edit-btn')?.addEventListener('click', () => openStrategyModal(strategy));
+  root.querySelector('#sd-del-btn')?.addEventListener('click', () => openDeleteStrategyModal(strategy));
+  root.querySelector('#sd-log-btn')?.addEventListener('click', () => {
     callbacks.onLogTradeWithStrategy?.(strategy.id);
   });
 
   root.querySelectorAll('[data-linked-trade]').forEach((row) => {
     row.addEventListener('click', () => {
-      const found = state.trades.find((t) => t.id === row.dataset.linkedTrade);
+      const found = activeTrades.find((t) => t.id === row.dataset.linkedTrade);
       if (found) callbacks.onInspectTrade?.(found);
     });
   });
